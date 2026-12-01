@@ -38,18 +38,17 @@ export const PLANTILLAS_MORA: PlantillasMora = {
 const SALUDOS = ['Hola, {nombre} 👋.', '¡Hola, {nombre}! 👋', 'Buen día, {nombre} 👋.', 'Hola, {nombre}. ¿Cómo estás? 👋'];
 
 /**
- * Meses en mora a partir de los códigos mes a mes por año (los de la lista de
+ * Meses a cobrar a partir de los códigos mes a mes por año (los de la lista de
  * Pagos: p pagado, c por confirmar, m pendiente vencido, d disponible, n no
- * aplica). Se cuenta DESDE EL ÚLTIMO MES PAGADO HACIA ADELANTE: los 'm' que
- * quedan antes del último mes pagado (o por confirmar) no se cobran en el
- * recordatorio. Quien no tiene ningún mes pagado cuenta todos sus 'm'.
- * El mes en curso no cuenta (aún no vence) y el anterior tampoco durante la
- * gracia (los primeros `diasGracia` días del mes).
+ * aplica). Se cuenta DESDE EL ÚLTIMO MES PAGADO HACIA ADELANTE y HASTA EL MES
+ * ACTUAL INCLUIDO: los 'm' y 'd' entre el último mes pagado (o por confirmar)
+ * y el mes en curso. Los meses futuros, los que no aplican y los que están en
+ * revisión no se cobran. Quien no tiene ningún mes pagado cuenta todos sus
+ * meses pendientes hasta el actual.
  */
-export function mesesEnMora(codigosPorAnio: Record<number, string>, hoy: Date, diasGracia = 10): MesMora[] {
+export function mesesEnMora(codigosPorAnio: Record<number, string>, hoy: Date): MesMora[] {
   const anios = Object.keys(codigosPorAnio).map(Number).sort((a, b) => a - b);
   const actual = hoy.getFullYear() * 12 + hoy.getMonth();
-  const enGracia = hoy.getDate() <= Math.max(0, diasGracia);
   const todos: Array<{ idx: number; codigo: string; mes: MesMora }> = [];
   for (const anio of anios) {
     const codes = String(codigosPorAnio[anio] || '');
@@ -58,9 +57,8 @@ export function mesesEnMora(codigosPorAnio: Record<number, string>, hoy: Date, d
   // Último mes pagado o reportado (por confirmar): de ahí hacia adelante.
   const ultimoPago = todos.reduce((max, t) => (t.codigo === 'p' || t.codigo === 'c' ? Math.max(max, t.idx) : max), -Infinity);
   return todos
-    .filter((t) => t.codigo === 'm' && t.idx > ultimoPago)
-    .filter((t) => t.idx < actual) // el mes en curso (o futuro) aún no vence
-    .filter((t) => !(enGracia && t.idx === actual - 1))
+    .filter((t) => (t.codigo === 'm' || t.codigo === 'd') && t.idx > ultimoPago)
+    .filter((t) => t.idx <= actual) // incluye el mes en curso; no los futuros
     .map((t) => t.mes);
 }
 
