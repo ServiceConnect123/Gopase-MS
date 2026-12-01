@@ -50,8 +50,13 @@ export interface ResultadoIA {
   intentos: number;
 }
 
-/** Modelos por defecto (se pueden cambiar con GEMINI_MODELS="a,b"). */
-export const MODELOS_GEMINI = (process.env.GEMINI_MODELS || 'gemini-3.5-flash-lite,gemini-flash-latest')
+/**
+ * Modelos por defecto, en orden (se pueden cambiar con GEMINI_MODELS="a,b").
+ * Solo la línea "flash-lite", la más económica de Gemini: el respaldo también
+ * es lite (antes caía a gemini-flash-latest, más caro, cuando el primero
+ * estaba saturado).
+ */
+export const MODELOS_GEMINI = (process.env.GEMINI_MODELS || 'gemini-3.5-flash-lite,gemini-flash-lite-latest')
   .split(',')
   .map((m) => m.trim())
   .filter(Boolean);
