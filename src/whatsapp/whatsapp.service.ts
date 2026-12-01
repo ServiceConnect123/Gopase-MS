@@ -29,6 +29,7 @@ import {
 import { Entrega, SentMessageStore } from './sent-message.store';
 import { SessionLock } from './session-lock';
 import { resolverWaVersion, WaVersion } from './wa-version';
+import { TemporalesPorChat, expiracionDe } from './temporales';
 import { CanalWsp, sesionesCandidatas } from './remitente.rules';
 
 export type { CanalWsp } from './remitente.rules';
@@ -231,6 +232,8 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
   private readonly lectura = new Map<string, { conjunto: string; grupos: Set<string>; chats: boolean }>();
   private manejadorEntrantes: ((m: MensajeEntrante) => Promise<void>) | null = null;
   private manejadorSinPago: ((m: MensajeSinPago) => Promise<void>) | null = null;
+  /** Duración de mensajes temporales por chat (para responder igual). */
+  private readonly temporales = new TemporalesPorChat();
   /** Agente de GoPase: mensajes privados al número global. */
   private manejadorAgente: ((m: MensajeAgente) => Promise<void>) | null = null;
 
@@ -729,6 +732,13 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     // tras un reinicio de Render.
     session.sock.ev.on('messages.upsert', ({ messages }) => {
       for (const msg of messages) {
+        // Mensajes temporales: se responde con la misma duración del chat.
+        if (!msg.key?.fromMe && msg.message && msg.key?.remoteJid) {
+          const exp = expiracionDe(msg.message);
+          this.temporales.anotar(String(msg.key.remoteJid), exp);
+          const pn = String((msg.key as any)?.senderPn || '');
+          if (pn) this.temporales.anotar(pn, exp);
+        }
         // Número GLOBAL de GoPase: chats privados -> agente de atención.
         if (session.key === WhatsappService.DEFAULT_KEY && !msg.key?.fromMe && !this.esChatPrivado(msg.key?.remoteJid)) {
           this.logger.log(`[agente] Mensaje al número global que no es de chat privado: se ignora.`);
@@ -1285,7 +1295,8 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     const session = this.sesionPropia(conjunto);
     if (!session || !jid || !String(texto || '').trim()) return false;
     try {
-      const sent = await session.sock!.sendMessage(jid, { text: texto });
+      const exp = this.temporales.de(jid);
+      const sent = await session.sock!.sendMessage(jid, { text: texto }, exp ? { ephemeralExpiration: exp } : undefined);
       if (sent?.key?.id && sent.message) this.store.remember(session.key, sent.key.id, sent.message);
       return true;
     } catch (e: any) {
@@ -1538,7 +1549,8 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
       return { ok: false, reason: 'sin_whatsapp' };
     }
     try {
-      const sent = await session.sock!.sendMessage(verificado, content as any);
+      const exp = this.temporales.de(verificado, jid);
+      const sent = await session.sock!.sendMessage(verificado, content as any, exp ? { ephemeralExpiration: exp } : undefined);
       const messageId = sent?.key?.id || undefined;
       // Se guarda el mensaje YA (no depende de messages.upsert) para poder
       // reenviarlo si el destinatario lo pide, y se empieza a seguir su entrega.
