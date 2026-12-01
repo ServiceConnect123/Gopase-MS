@@ -153,3 +153,13 @@ test('contactoAdministracion: solo nombre y número (del conjunto o del usuario 
   const p = R.promptAgente({ contexto: 'x', historial: [], mensaje: 'y', hoy: 'z' });
   assert.match(p, /SOLO puedes dar su nombre y su número de contacto/);
 });
+
+test('el prompt da el enlace de ingreso y prohíbe compartir credenciales', () => {
+  const p = R.promptAgente({ contexto: 'x', historial: [], mensaje: '¿cómo entro a la app?', hoy: 'hoy', appUrl: 'https://app.ejemplo' });
+  assert.match(p, /Ingreso a la app: https:\/\/app\.ejemplo/);
+  assert.match(p, /dar el enlace de ingreso \(https:\/\/app\.ejemplo\)/);
+  assert.match(p, /NUNCA compartas datos sensibles: contraseñas/);
+  assert.match(p, /el agente nunca envía contraseñas/);
+  // Sin URL configurada no se inventa ninguna.
+  assert.doesNotMatch(R.promptAgente({ contexto: 'x', historial: [], mensaje: 'y', hoy: 'z' }), /Ingreso a la app:/);
+});
