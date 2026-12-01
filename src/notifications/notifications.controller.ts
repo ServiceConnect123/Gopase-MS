@@ -1,5 +1,6 @@
 import {
   Body,
+  ConflictException,
   Controller,
   ForbiddenException,
   Get,
@@ -152,6 +153,21 @@ export class NotificationsController {
   ) {}
 
   /**
+   * Los envíos masivos del conjunto (recordatorios, mora, noticias) salen SOLO
+   * por el número del conjunto, nunca por el de GoPase. Sin número vinculado se
+   * rechaza con un mensaje claro en vez de encolarlo.
+   */
+  private exigirWhatsappDelConjunto(conjunto: unknown): void {
+    const c = String(conjunto ?? '').trim();
+    if (!c) throw new BadRequestException('Indica el conjunto.');
+    if (!this.whatsapp.conjuntoVinculado(c)) {
+      throw new ConflictException(
+        'El WhatsApp del conjunto no está vinculado. Vincúlalo en Configuración → WhatsApp: los recordatorios y noticias salen desde el número del conjunto.',
+      );
+    }
+  }
+
+  /**
    * ¿`telefono` es de un superAdmin? Únicos destinos permitidos para un admin
    * que envía por la sesión GLOBAL (comprobante de pago de su suscripción).
    * Fuentes: env SUPERADMIN_PHONE y los usuarios con rol superAdmin.
@@ -258,6 +274,7 @@ export class NotificationsController {
   @UseGuards(WspAccessGuard)
   async notifyDebtors(@Req() req: any, @Body() body: NotifyDebtorsDto) {
     await assertConjuntoPermitido(req, this.firebase, body?.conjunto);
+    this.exigirWhatsappDelConjunto(body?.conjunto);
     // Encola (persistido) y responde de inmediato; el envío sigue en segundo plano.
     return this.notifications.notifyDebtors(body, String(req.user?.sub || ''));
   }
@@ -279,6 +296,7 @@ export class NotificationsController {
     const conjunto = String(body?.conjunto ?? '').trim();
     if (!conjunto) throw new BadRequestException('Indica el conjunto.');
     await assertConjuntoPermitido(req, this.firebase, conjunto);
+    this.exigirWhatsappDelConjunto(conjunto);
     let deudores = await this.payments.getDeudoresMora(conjunto, { plantillas: body?.plantillas });
     if (Array.isArray(body?.usuarios)) {
       const elegidos = new Set(body.usuarios.map((u) => String(u).toLowerCase()));
@@ -339,6 +357,7 @@ export class NotificationsController {
   @UseGuards(WspAccessGuard)
   async notifyNews(@Req() req: any, @Body() body: NotifyNewsDto) {
     await assertConjuntoPermitido(req, this.firebase, body?.conjunto);
+    this.exigirWhatsappDelConjunto(body?.conjunto);
     return this.notifications.notifyNews(body, String(req.user?.sub || ''));
   }
 

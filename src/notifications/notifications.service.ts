@@ -183,9 +183,10 @@ export class NotificationsService implements OnModuleInit {
           continue;
         }
 
-        // Si ni la sesión del conjunto ni la por defecto están listas, se omite
-        // y se reintentará en el próximo ciclo (no se registra el envío).
-        if (!this.whatsapp.isReady(conjunto.nombre) && !this.whatsapp.isReady()) {
+        // Aviso de la plataforma al administrador: sale por el número de GoPase
+        // (si no está conectado, por el del conjunto). Si ninguno está listo se
+        // omite y se reintentará en el próximo ciclo (no se registra el envío).
+        if (!this.whatsapp.puedeEnviar(conjunto.nombre, 'gopase')) {
           this.logger.debug(
             `"${conjunto.nombre}" sin sesión de WhatsApp lista. Se reintentará.`,
           );
@@ -197,6 +198,7 @@ export class NotificationsService implements OnModuleInit {
           conjunto.adminWhatsapp,
           mensaje,
           conjunto.nombre,
+          'gopase',
         );
 
         if (ok) {
