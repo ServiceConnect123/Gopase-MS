@@ -2,17 +2,15 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
-import {
-  ConjuntoConfig,
-  PendingPayment,
-  PendingPaymentsRepository,
-} from './pending-payments.repository';
+import { PendingPaymentsRepository } from './pending-payments.repository';
+import { mensajeAvisoPagos, pagosParaAvisar } from './aviso-pagos.rules';
+import { frontendUrl } from '../common/app-env';
 import { generateReceiptPng, ReceiptData } from './receipt-image.generator';
 import { WspQueueService } from './wsp-queue.service';
 
 /** Zona horaria de los conjuntos (Colombia, sin horario de verano). */
 const ZONA_HORARIA = 'America/Bogota';
-/** Horario en que se avisa al admin de pagos por aprobar (hora local). */
+/** Horario en que se avisa al admin de pagos nuevos por confirmar (hora local). */
 const HORA_INICIO = 8;
 const HORA_FIN = 20;
 
@@ -114,17 +112,6 @@ export class NotificationsService implements OnModuleInit {
     return hora >= HORA_INICIO && hora < HORA_FIN;
   }
 
-  private buildMessage(conjunto: ConjuntoConfig, pagos: PendingPayment[]): string {
-    const cantidad = pagos.length;
-    const plural = cantidad === 1 ? 'pago pendiente' : 'pagos pendientes';
-    const saludo = conjunto.adminNombre ? `Hola ${conjunto.adminNombre}, ` : 'Hola, ';
-    return (
-      `${saludo}tienes ${cantidad} ${plural} por aprobar en el conjunto ` +
-      `"${conjunto.nombre}".\n\n` +
-      `Ingresa aquí para revisarlos y aprobarlos: ${conjunto.rutaAprobacion}`
-    );
-  }
-
   /**
    * Núcleo del flujo: lee conjuntos, cruza pagos pendientes, respeta el
    * límite de un envío por día y notifica por WhatsApp.
@@ -157,11 +144,11 @@ export class NotificationsService implements OnModuleInit {
         );
       }
 
-      const [conjuntos, pendingByConjunto, enviadosHoy] = await Promise.all([
+      const [conjuntos, pendingByConjunto] = await Promise.all([
         this.repo.getConjuntos(),
         this.repo.getPendingByConjunto(),
-        this.repo.getEnviosDelDia(fecha),
       ]);
+      const url = `${frontendUrl(this.config.get<string>('FRONTEND_URL'))}${this.config.get<string>('APP_APPROVAL_PATH', '/app/payments')}`;
 
       if (conjuntos.length === 0) {
         this.logger.log('No hay conjuntos activos configurados.');
@@ -172,14 +159,12 @@ export class NotificationsService implements OnModuleInit {
       for (const conjunto of conjuntos) {
         const key = conjunto.nombre.toLowerCase();
 
-        if (enviadosHoy.has(key)) {
-          this.logger.debug(`"${conjunto.nombre}" ya fue notificado hoy. Se omite.`);
-          continue;
-        }
-
-        const pagos = pendingByConjunto.get(key) || [];
+        // Solo los pagos NUEVOS (no avisados y registrados en los últimos días).
+        const avisados = await this.repo.getAvisados(conjunto.nombre);
+        const pendientes = (pendingByConjunto.get(key) || []).map((p) => ({ ...p, id: this.repo.idKey(p.id) }));
+        const pagos = pagosParaAvisar(pendientes, avisados);
         if (pagos.length === 0) {
-          this.logger.debug(`"${conjunto.nombre}" sin pagos pendientes.`);
+          this.logger.debug(`"${conjunto.nombre}" sin pagos nuevos por confirmar.`);
           continue;
         }
 
@@ -193,7 +178,7 @@ export class NotificationsService implements OnModuleInit {
           continue;
         }
 
-        const mensaje = this.buildMessage(conjunto, pagos);
+        const mensaje = mensajeAvisoPagos({ adminNombre: conjunto.adminNombre, conjunto: conjunto.nombre, pagos, url });
         const ok = await this.whatsapp.sendMessage(
           conjunto.adminWhatsapp,
           mensaje,
@@ -202,11 +187,9 @@ export class NotificationsService implements OnModuleInit {
         );
 
         if (ok) {
-          await this.repo.registrarEnvio(conjunto.nombre, fecha, pagos.length);
+          await this.repo.marcarAvisados(conjunto.nombre, pagos.map((p) => p.id));
           enviados++;
-          this.logger.log(
-            `Notificados ${pagos.length} pagos de "${conjunto.nombre}" a ${conjunto.adminWhatsapp}`,
-          );
+          this.logger.log(`Avisados ${pagos.length} pago(s) nuevo(s) de "${conjunto.nombre}" al admin.`);
         } else {
           this.logger.warn(
             `No se pudo notificar a "${conjunto.nombre}". No se registra el envío para reintentar luego.`,
