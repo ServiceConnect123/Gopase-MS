@@ -11,6 +11,7 @@ import {
   puedePagarPorCuenta,
   resumenParaSesion,
   validarArriendo,
+  errorCelularInquilino,
 } from './tenant-rules';
 
 const MIRROR_USERS = 'mirror/usuarios';
@@ -143,9 +144,8 @@ export class TenantsService {
     const nombre = String(input.nombre || '').trim();
     if (nombre.length < 3) return { success: false, message: 'Escribe el nombre completo del inquilino.' };
     const phone = String(input.phone || '').trim();
-    if (phone.replace(/\D/g, '').length < 7) {
-      return { success: false, message: 'Escribe el celular del inquilino: por ahí le llega su acceso.' };
-    }
+    const errorCelular = errorCelularInquilino(phone, input.enviarAcceso);
+    if (errorCelular) return { success: false, message: errorCelular };
     const v = validarArriendo(input);
     if ('error' in v) return { success: false, message: v.error };
 
@@ -180,18 +180,26 @@ export class TenantsService {
     };
     await this.firebase.db().ref(`${MIRROR_USERS}/${this.safeKey(usuario)}`).update({ inquilino: datos, _fbWrite: true });
 
-    let envio: Resultado | null = null;
-    if (input.enviarAcceso !== false) envio = await this.invite.sendCredentials(usuario, conjunto);
+    if (input.enviarAcceso !== false) {
+      const envio = await this.invite.sendCredentials(usuario, conjunto);
+      return {
+        success: true,
+        usuario,
+        message: envio.success
+          ? 'Inquilino creado. Le enviamos su acceso por WhatsApp.'
+          : `Inquilino creado, pero no se pudo enviar el acceso: ${envio.message || 'WhatsApp no disponible'}. Inténtalo de nuevo con "Enviar acceso".`,
+        envioOk: envio.success,
+      };
+    }
 
+    // Sin WhatsApp: clave temporal aleatoria (cambio obligatorio al entrar) que
+    // el propietario le comparte en persona.
+    const temp = await this.invite.generateTempAccess(usuario);
     return {
       success: true,
       usuario,
-      message: envio
-        ? envio.success
-          ? 'Inquilino creado. Le enviamos su acceso por WhatsApp.'
-          : `Inquilino creado, pero no se pudo enviar el acceso: ${envio.message || 'WhatsApp no disponible'}. Inténtalo de nuevo con "Enviar acceso".`
-        : 'Inquilino creado.',
-      envioOk: envio ? envio.success : undefined,
+      message: temp.success ? 'Inquilino creado. Compártele sus datos de acceso.' : 'Inquilino creado.',
+      credenciales: temp.success && temp.password ? { usuario, password: temp.password, acceso: temp.acceso } : undefined,
     };
   }
 
