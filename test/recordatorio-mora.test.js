@@ -58,3 +58,13 @@ test('plantillas editables y saludo que varía por persona (siempre igual para l
   const a = R.armarRecordatorio({ usuario: 'a1', nombre: 'Ana', meses: m, cuota: 1, conjunto: 'QA', hoy });
   assert.strictEqual(a, R.armarRecordatorio({ usuario: 'a1', nombre: 'Ana', meses: m, cuota: 1, conjunto: 'QA', hoy }));
 });
+
+test('variables para la vista previa: con aplicarPlantilla dan el mismo mensaje', () => {
+  const m = [{ mes: 'Octubre', anio: 2026 }, { mes: 'Noviembre', anio: 2026 }];
+  const input = { usuario: 'al', nombre: 'ALFREDO SÁNCHEZ', meses: m, cuota: 60000, conjunto: 'Villa Mayra', hoy };
+  const { tipo, variables } = R.variablesRecordatorio(input);
+  assert.strictEqual(tipo, 'dos');
+  assert.deepStrictEqual([variables.nombre, variables.meses, variables.total, variables.cantidad], ['Alfredo', 'octubre y noviembre', '$120.000', '2']);
+  assert.strictEqual(R.aplicarPlantilla(R.PLANTILLAS_MORA.dos, variables), R.armarRecordatorio(input));
+  assert.strictEqual(R.aplicarPlantilla('{nombre} {desconocida}', variables), 'Alfredo {desconocida}');
+});

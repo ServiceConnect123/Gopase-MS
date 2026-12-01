@@ -2,7 +2,7 @@ import { destinosValidos, listaMetodos, tarifaDeUsuario } from '../cuota/cuota.r
 import { runFinanceChat, type ChatTurn, type OwnerRow } from './finance-chat.ai';
 import { claveCache, generarConIA, guardarCache, hoyColombia, leerCache, parsearJsonIA, reducirImagen } from '../ai/gemini';
 import { hoyISO, pagaCuota } from '../tenants/tenant-rules';
-import { armarRecordatorio, MesMora, mesesEnMora, PlantillasMora } from './recordatorio-mora.rules';
+import { armarRecordatorio, MesMora, mesesEnMora, PlantillasMora, variablesRecordatorio } from './recordatorio-mora.rules';
 import { pagosDelConjunto } from './pagos-conjunto.rules';
 import { Injectable, Logger } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
@@ -748,7 +748,7 @@ export class PaymentsService {
   async getDeudoresMora(
     conjunto: string,
     opts: { plantillas?: Partial<PlantillasMora>; hoy?: Date; onlyWithPhone?: boolean } = {},
-  ): Promise<Array<{ username: string; name: string; phone: string; unit: string; meses: MesMora[]; cantidad: number; cuota: number; total: number; mensaje: string }>> {
+  ): Promise<Array<{ username: string; name: string; phone: string; unit: string; meses: MesMora[]; cantidad: number; cuota: number; total: number; mensaje: string; tipo: keyof PlantillasMora; variables: Record<string, string> }>> {
     const hoy = opts.hoy || new Date();
     const anio = hoy.getFullYear();
     const [pagosAll, usuarios, conjuntos] = await Promise.all([
@@ -763,7 +763,7 @@ export class PaymentsService {
     const pagosPrevio = this.filterPagosByYear(pagosAll, anio - 1);
     const users = usuarios.filter((u) => pagaCuota(u) && (u.conjunto || '') === conjunto);
 
-    const out: Array<{ username: string; name: string; phone: string; unit: string; meses: MesMora[]; cantidad: number; cuota: number; total: number; mensaje: string }> = [];
+    const out: Array<{ username: string; name: string; phone: string; unit: string; meses: MesMora[]; cantidad: number; cuota: number; total: number; mensaje: string; tipo: keyof PlantillasMora; variables: Record<string, string> }> = [];
     for (const u of users) {
       const phone = String(u.phone ?? '');
       if (opts.onlyWithPhone !== false && phone.replace(/\D/g, '').length < 10) continue;
@@ -782,6 +782,8 @@ export class PaymentsService {
         cuota,
         total: cuota * meses.length,
         mensaje: armarRecordatorio({ usuario: u.usuario, nombre: u.nombre || '', meses, cuota, conjunto: conj?.nombre || conjunto, hoy, plantillas: opts.plantillas }),
+        // Para que la app muestre la vista previa con plantillas editadas.
+        ...variablesRecordatorio({ usuario: u.usuario, nombre: u.nombre || '', meses, cuota, conjunto: conj?.nombre || conjunto, hoy }),
       });
     }
     // Primero quienes deben más.

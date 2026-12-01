@@ -103,6 +103,36 @@ function semilla(s: string): number {
   return h;
 }
 
+/** Datos de una persona para la plantilla, y cuál de las tres usa. */
+export function variablesRecordatorio(input: {
+  usuario: string;
+  nombre: string;
+  meses: MesMora[];
+  cuota: number;
+  conjunto: string;
+  hoy?: Date;
+}): { tipo: keyof PlantillasMora; variables: Record<string, string> } {
+  const hoy = input.hoy || new Date();
+  const cantidad = input.meses.length;
+  const nombre = nombrePila(input.nombre) || 'vecino';
+  return {
+    tipo: cantidad <= 1 ? 'uno' : cantidad === 2 ? 'dos' : 'acuerdo',
+    variables: {
+      saludo: SALUDOS[semilla(input.usuario) % SALUDOS.length].replace(/\{nombre\}/g, nombre),
+      nombre,
+      meses: textoMeses(input.meses, hoy.getFullYear()),
+      total: input.cuota > 0 ? pesosCOP(input.cuota * cantidad) : 'el valor de la cuota',
+      cantidad: String(cantidad),
+      conjunto: input.conjunto || 'tu conjunto',
+    },
+  };
+}
+
+/** Reemplaza {variable} en la plantilla. */
+export function aplicarPlantilla(plantilla: string, variables: Record<string, string>): string {
+  return String(plantilla || '').replace(/\{(\w+)\}/g, (todo, k) => (k in variables ? variables[k] : todo)).trim();
+}
+
 /** Mensaje de recordatorio para una persona. */
 export function armarRecordatorio(input: {
   usuario: string;
@@ -113,20 +143,8 @@ export function armarRecordatorio(input: {
   hoy?: Date;
   plantillas?: Partial<PlantillasMora>;
 }): string {
-  const hoy = input.hoy || new Date();
-  const cantidad = input.meses.length;
-  if (!cantidad) return '';
+  if (!input.meses.length) return '';
   const p = { ...PLANTILLAS_MORA, ...Object.fromEntries(Object.entries(input.plantillas || {}).filter(([, v]) => String(v || '').trim())) };
-  const plantilla = cantidad === 1 ? p.uno : cantidad === 2 ? p.dos : p.acuerdo;
-  const nombre = nombrePila(input.nombre) || 'vecino';
-  const saludo = SALUDOS[semilla(input.usuario) % SALUDOS.length].replace(/\{nombre\}/g, nombre);
-  const total = input.cuota > 0 ? pesosCOP(input.cuota * cantidad) : 'el valor de la cuota';
-  return String(plantilla)
-    .replace(/\{saludo\}/g, saludo)
-    .replace(/\{nombre\}/g, nombre)
-    .replace(/\{meses\}/g, textoMeses(input.meses, hoy.getFullYear()))
-    .replace(/\{total\}/g, total)
-    .replace(/\{cantidad\}/g, String(cantidad))
-    .replace(/\{conjunto\}/g, input.conjunto || 'tu conjunto')
-    .trim();
+  const { tipo, variables } = variablesRecordatorio(input);
+  return aplicarPlantilla(p[tipo], variables);
 }
