@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { FirebaseService } from '../firebase/firebase.service';
 import { recoverPassword } from '../auth/password.util';
+import { claveTemporalAleatoria } from '../auth/clave-temporal.util';
 import { conPropietario } from '../tenants/tenant-rules';
 import { conflictoLogin, normLoginCon, validarLoginCon } from './login-acceso.rules';
 
@@ -61,14 +62,12 @@ const MIRROR_CONJUNTOS = 'mirror/conjuntos';
 export class UsersService {
   private readonly logger = new Logger(UsersService.name);
   private readonly emailDomain: string;
-  private readonly tempPassword: string;
 
   constructor(
     private readonly firebase: FirebaseService,
     private readonly config: ConfigService,
   ) {
     this.emailDomain = this.config.get<string>('AUTH_EMAIL_DOMAIN', 'gopase.local');
-    this.tempPassword = this.config.get<string>('AUTH_TEMP_PASSWORD', 'Gopase2025*');
   }
 
   private safeKey(username: string): string {
@@ -199,10 +198,11 @@ export class UsersService {
 
   /**
    * Crea un usuario: perfil en RTDB + cuenta en Firebase Auth.
-   * La contraseña llega cifrada; si no sirve (<6), se usa la temporal y se marca
-   * mustChangePassword.
+   * La contraseña llega cifrada; si no sirve (<6), se genera una temporal
+   * ALEATORIA (distinta para cada cuenta), se marca mustChangePassword y se
+   * devuelve una sola vez en `claveTemporal` para entregarla al usuario.
    */
-  async create(dto: UserDTO): Promise<{ success: boolean; message?: string; tempPassword?: boolean }> {
+  async create(dto: UserDTO): Promise<{ success: boolean; message?: string; tempPassword?: boolean; claveTemporal?: string }> {
     if (!this.firebase.isEnabled()) return { success: false, message: 'Servicio no disponible.' };
     const usuario = String(dto.usuario || '').trim();
     if (!usuario) return { success: false, message: 'El usuario (username) es obligatorio.' };
@@ -221,7 +221,7 @@ export class UsersService {
     // Contraseña: descifrar la que llega (XOR). Si no sirve, temporal.
     const recovered = recoverPassword(String(dto.password || ''));
     const usaTemp = !recovered || recovered.length < 6;
-    const password = usaTemp ? this.tempPassword : recovered;
+    const password = usaTemp ? claveTemporalAleatoria() : recovered;
     // Email para Firebase Auth. Si `authEmailSintetico`, se usa username@dominio
     // (así el correo real del perfil puede repetirse entre usuarios). Si no, se
     // respeta el correo que venga (comportamiento histórico para otros flujos).
@@ -246,7 +246,12 @@ export class UsersService {
 
       // Perfil en RTDB.
       await ref.set(profile);
-      return { success: true, message: 'Usuario creado.', tempPassword: usaTemp };
+      return {
+        success: true,
+        message: 'Usuario creado.',
+        tempPassword: usaTemp,
+        ...(usaTemp ? { claveTemporal: password } : {}),
+      };
     } catch (err: any) {
       this.logger.error(`[users] create ${key} falló: ${err?.message}`);
       return { success: false, message: err?.message || 'No se pudo crear el usuario.' };
