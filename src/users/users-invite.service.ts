@@ -375,7 +375,7 @@ export class UsersInviteService {
         `Hola ${String(s.nombre || '').split(' ')[0]}, la administración de *${conjunto}* no aprobó tu registro en GoPase` +
         (m ? `:\n\n_${m}_` : '.') +
         `\n\nSi crees que es un error, comunícate con la administración.`;
-      await this.whatsapp.sendMessage(tel, texto, conjunto).catch(() => false);
+      await this.whatsapp.sendMessage(tel, texto, conjunto, 'gopase').catch(() => false);
     }
     return { success: true, message: 'Solicitud rechazada.' };
   }
@@ -501,7 +501,7 @@ export class UsersInviteService {
       `Ingresa aquí: ${appUrl}\n\n` +
       `_Al entrar por primera vez se te pedirá crear una contraseña nueva._`;
 
-    const ok = await this.whatsapp.sendMessage(phone, mensaje, conjunto);
+    const ok = await this.whatsapp.sendMessage(phone, mensaje, conjunto, 'gopase');
     if (ok) {
       this.logger.log(`[invite] credenciales enviadas a ${username} (${phone})`);
       this.activity?.log({

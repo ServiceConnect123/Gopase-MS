@@ -275,9 +275,12 @@ export class WspQueueService implements OnApplicationBootstrap {
     return base + Math.floor(Math.random() * base * 0.75);
   }
 
-  /** Espera hasta ~maxMs a que la sesión del conjunto (o la global) esté lista. */
+  /**
+   * Espera hasta ~maxMs a que la sesión DEL CONJUNTO esté lista. Los envíos
+   * masivos (recordatorios, noticias) nunca salen por el número de GoPase.
+   */
   private async esperarWhatsapp(conjunto: string, maxMs = 60_000): Promise<boolean> {
-    const listo = () => this.whatsapp.isReady(conjunto) || this.whatsapp.isReady();
+    const listo = () => this.whatsapp.puedeEnviar(conjunto, 'soloConjunto');
     for (let t = 0; !listo() && t < maxMs; t += 3000) await this.sleep(3000);
     return listo();
   }
@@ -332,8 +335,8 @@ export class WspQueueService implements OnApplicationBootstrap {
 
       await ref.child(`items/${i}`).update({ estado: 'enviando' });
       const r: SendResult = job.imageUrl
-        ? await this.whatsapp.sendImageDetailed(it.telefono, { imageUrl: job.imageUrl, caption: it.texto }, job.conjunto)
-        : await this.whatsapp.sendMessageDetailed(it.telefono, it.texto, job.conjunto);
+        ? await this.whatsapp.sendImageDetailed(it.telefono, { imageUrl: job.imageUrl, caption: it.texto }, job.conjunto, 'soloConjunto')
+        : await this.whatsapp.sendMessageDetailed(it.telefono, it.texto, job.conjunto, 'soloConjunto');
 
       if (!r.ok && r.reason === 'sin_sesion') {
         // Se cayó la sesión a mitad del lote: devolver el item a pendiente y reintentar luego.
