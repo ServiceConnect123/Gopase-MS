@@ -4,6 +4,7 @@ import { PaymentsService } from '../payments/payments.service';
 import { PropertiesService } from '../properties/properties.service';
 import { MensajeAgente, WhatsappService } from '../whatsapp/whatsapp.service';
 import { generarConIA, hoyColombia, parsearJsonIA } from '../ai/gemini';
+import { frontendUrl } from '../common/app-env';
 import { listaMetodos, metodosPublicos, tarifaDeUsuario } from '../cuota/cuota.rules';
 import {
   ContextoAgente,
@@ -144,6 +145,7 @@ export class AgenteService implements OnModuleInit {
     }
 
     const prompt = promptAgente({
+      appUrl: frontendUrl(process.env.FRONTEND_URL),
       contexto: textoContexto(contexto) + (m.tieneImagen ? '\n(El usuario adjuntó una imagen, posiblemente un comprobante.)' : ''),
       historial,
       mensaje: texto,
