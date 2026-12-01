@@ -1026,6 +1026,18 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
    *   - 'encolar': permitido pero se pasó el límite (o ya hay cola): se lee después, en orden.
    *   - 'ignorar': no permitido (se confirma sin descifrar, como siempre).
    */
+  /** Diagnóstico: por qué se ignoró un mensaje entrante (máx. 1 log por motivo cada 10 min). */
+  private diagVisto = new Map<string, number>();
+  private diagLectura(key: string, motivo: string): void {
+    if (!this.lectura.has(key) && !(key === WhatsappService.DEFAULT_KEY && this.manejadorAgente)) return;
+    const k = `${key}|${motivo}`;
+    const ahora = Date.now();
+    if (ahora - (this.diagVisto.get(k) || 0) < 10 * 60_000) return;
+    this.diagVisto.set(k, ahora);
+    if (this.diagVisto.size > 500) this.diagVisto.clear();
+    this.logger.log(`[${key}] Mensaje entrante no leído: ${motivo}.`);
+  }
+
   private decisionLectura(session: WhatsappSession, node: any): 'leer' | 'encolar' | 'ignorar' {
     const cfg = this.lectura.get(session.key);
     // Número global con el agente de GoPase activo: se leen sus chats privados.
@@ -1033,11 +1045,22 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     if (!cfg && !agente) return 'ignorar';
     const a = node?.attrs || {};
     const from = String(a.from || '');
-    if (!from || a.category === 'peer' || a.recipient) return 'ignorar';
+    if (!from || a.category === 'peer' || a.recipient) {
+      this.diagLectura(session.key, `propio/control (${a.category || (a.recipient ? 'recipient' : 'sin from')})`);
+      return 'ignorar';
+    }
     let permitido = false;
     if (isJidGroup(from)) permitido = !!cfg?.grupos.has(from);
     else if (/@(s\.whatsapp\.net|lid)$/.test(from)) permitido = agente || !!cfg?.chats;
-    if (!permitido) return 'ignorar';
+    if (!permitido) {
+      if (isJidGroup(from) && cfg?.grupos.size) {
+        const corto = (j: string) => '…' + j.replace(/@g\.us$/, '').slice(-6);
+        this.diagLectura(session.key, `grupo ${corto(from)} no es el configurado (${[...cfg.grupos].map(corto).join(', ')})`);
+      } else {
+        this.diagLectura(session.key, `${isJidGroup(from) ? 'grupo' : from.split('@')[1] || 'otro'} no habilitado`);
+      }
+      return 'ignorar';
+    }
     if (agente && !isJidGroup(from)) {
       this.logger.log(`[agente] Mensaje privado entrante al número global (${from.endsWith('@lid') ? 'lid' : 'pn'}${a.type ? `, ${a.type}` : ''}): se lee.`);
     }
