@@ -170,7 +170,7 @@ export class AgenteService implements OnModuleInit {
     });
     const destinos = await this.telefonosSuperAdmin();
     if (!destinos.length) this.logger.warn('[agente] No hay teléfono de superadmin (SUPERADMIN_PHONE o usuario superAdmin) para escalar.');
-    for (const tel of destinos) await this.whatsapp.sendMessage(tel, aviso).catch(() => false);
+    for (const tel of destinos) await this.whatsapp.sendMessage(tel, aviso, null, 'gopase').catch(() => false);
     await this.firebase
       .db()
       .ref(`${RAIZ}/casos`)
