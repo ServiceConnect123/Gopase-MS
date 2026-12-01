@@ -50,6 +50,19 @@ export function tieneCartera(rol: unknown): boolean {
 }
 
 /**
+ * ¿El usuario paga cuota y cuenta en la cartera (Pagos, al día, mora, Inicio)?
+ * Los propietarios sí; los demás roles con cartera (admin, roles
+ * personalizados) solo si tienen unidad, p. ej. un admin residente. Misma regla
+ * que resumenTarifas (cuota.rules). Antes el admin sin unidad salía como deudor
+ * en mora y sumaba en los conteos de propietarios (OBS-14).
+ */
+export function pagaCuota(u: { rol?: unknown; role?: unknown; parcela?: unknown; unidad?: unknown; dato_10?: unknown } | null | undefined): boolean {
+  const r = norm(u?.rol ?? u?.role);
+  if (r === 'desactivado' || !tieneCartera(r)) return false;
+  return r === 'propietario' || !!String(u?.parcela ?? u?.unidad ?? u?.dato_10 ?? '').trim();
+}
+
+/**
  * Inquilinos con los datos de su propiedad y de su propietario, tomados del
  * propietario en vivo (si el propietario cambia de unidad o de teléfono, el
  * inquilino lo refleja sin editarlo):
