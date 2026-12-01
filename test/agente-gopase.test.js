@@ -111,3 +111,33 @@ test('LimitadorMensajes: avisa una vez al pasar el límite y luego silencio', ()
   assert.strictEqual(l.registrar('a', 2000), 'ok'); // ventana vencida
   assert.strictEqual(l.registrar('b', 30), 'ok');
 });
+
+test('proximoMesPorPagar: primer mes pendiente o disponible (salta pagados, en revisión y no aplica)', () => {
+  const P = 'Pagado', C = 'Por confirmar', D = 'Disponible', N = 'No aplica', M = 'Pendiente';
+  // Al día hasta diciembre 2026: el próximo es enero 2027 (no enero 2026).
+  assert.strictEqual(R.proximoMesPorPagar([{ anio: 2027, estados: Array(12).fill(D) }, { anio: 2026, estados: Array(12).fill(P) }]), 'Enero 2027');
+  assert.strictEqual(R.proximoMesPorPagar([{ anio: 2026, estados: [N, N, P, C, M, D, D, D, D, D, D, D] }]), 'Mayo 2026');
+  assert.strictEqual(R.proximoMesPorPagar([{ anio: 2026, estados: Array(12).fill(P) }]), '');
+});
+
+test('textoZona y datos del conjunto en el contexto', () => {
+  assert.strictEqual(R.textoZona({ nombre: 'Salón social', horaApertura: '8:00', horaCierre: '22:00', precioHora: '20000' }), 'Salón social (8:00–22:00, $20.000/hora)');
+  assert.strictEqual(R.textoZona({ nombre: 'Cancha', precioHora: '0' }), 'Cancha (sin costo)');
+  assert.strictEqual(R.textoZona({}), '');
+  const t = R.textoContexto({
+    nombre: 'Wilmer', rol: 'propietario', conjunto: 'Villa Mayra 2 & 3', deuda: { meses: [], total: 0 }, proximoMes: 'Enero 2027',
+    infoConjunto: { administrador: 'Ana Pérez', contactoAdministracion: '3001234567', cuota: 60000, diasGracia: 10, zonas: ['Salón social (sin costo)'] },
+  });
+  assert.match(t, /Próximo mes por pagar: Enero 2027/);
+  assert.match(t, /Administrador\(a\): Ana Pérez/);
+  assert.match(t, /WhatsApp de la administración: 3001234567/);
+  assert.match(t, /\$60\.000 al mes/);
+  assert.match(t, /hasta el día 10/);
+  assert.match(t, /Salón social/);
+});
+
+test('el prompt pide responder preguntas generales del conjunto sin escalar', () => {
+  const p = R.promptAgente({ contexto: 'x', historial: [], mensaje: '¿quién es el administrador?', hoy: 'hoy' });
+  assert.match(p, /preguntas generales del conjunto/);
+  assert.match(p, /NO es motivo para escalar/);
+});
