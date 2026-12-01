@@ -4,6 +4,7 @@ import { FirebaseService } from '../firebase/firebase.service';
 import { recoverPassword } from '../auth/password.util';
 import { conPropietario } from '../tenants/tenant-rules';
 import { conflictoLogin, normLoginCon, validarLoginCon } from './login-acceso.rules';
+import { usuarioLibre, usuariosConHistorial } from './usuario-unico.rules';
 
 /**
  * CRUD de usuarios contra Firebase (RTDB mirror/usuarios + Firebase Auth).
@@ -200,18 +201,30 @@ export class UsersService {
   /**
    * Crea un usuario: perfil en RTDB + cuenta en Firebase Auth.
    * La contraseña llega cifrada; si no sirve (<6), se usa la temporal y se marca
-   * mustChangePassword.
+   * mustChangePassword. Con `opts.unico`, el usuario final puede llevar sufijo
+   * (ver usuarioSinHistorial) y se devuelve en `usuario`.
    */
-  async create(dto: UserDTO): Promise<{ success: boolean; message?: string; tempPassword?: boolean }> {
+  async create(
+    dto: UserDTO,
+    opts: { unico?: boolean; conSesion?: Set<string> } = {},
+  ): Promise<{ success: boolean; message?: string; tempPassword?: boolean; usuario?: string }> {
     if (!this.firebase.isEnabled()) return { success: false, message: 'Servicio no disponible.' };
-    const usuario = String(dto.usuario || '').trim();
-    if (!usuario) return { success: false, message: 'El usuario (username) es obligatorio.' };
-    const key = this.safeKey(usuario);
+    const pedido = String(dto.usuario || '').trim();
+    if (!pedido) return { success: false, message: 'El usuario (username) es obligatorio.' };
 
     const db = this.firebase.db();
-    const ref = db.ref(`${MIRROR_USERS}/${key}`);
-    const existing = await ref.get();
+    const existing = await db.ref(`${MIRROR_USERS}/${this.safeKey(pedido)}`).get();
     if (existing.exists()) return { success: false, message: 'El usuario ya existe.' };
+
+    // Si el usuario perteneció a una cuenta eliminada (quedan pagos, acuerdos,
+    // inquilinos o sesiones a su nombre), la cuenta nueva no lo reutiliza: se
+    // le asigna el primer sufijo libre para no heredar ese historial (OBS-26).
+    // Solo en altas cuyo usuario arma el sistema a partir del nombre (opts.unico).
+    const usuario = opts.unico ? await this.usuarioSinHistorial(pedido, opts.conSesion) : pedido;
+    if (!usuario) return { success: false, message: 'No se pudo generar un usuario disponible. Cambia el nombre.' };
+    dto = { ...dto, usuario };
+    const key = this.safeKey(usuario);
+    const ref = db.ref(`${MIRROR_USERS}/${key}`);
 
     const conjuntoId = await this.resolveConjuntoId(dto.conjunto || dto.complex || '');
     const profile = this.buildProfile(dto, conjuntoId);
@@ -246,11 +259,41 @@ export class UsersService {
 
       // Perfil en RTDB.
       await ref.set(profile);
-      return { success: true, message: 'Usuario creado.', tempPassword: usaTemp };
+      const renombrado = usuario !== pedido;
+      return {
+        success: true,
+        message: renombrado
+          ? `Usuario creado como "${usuario}": "${pedido}" perteneció a una cuenta eliminada.`
+          : 'Usuario creado.',
+        tempPassword: usaTemp,
+        usuario,
+      };
     } catch (err: any) {
       this.logger.error(`[users] create ${key} falló: ${err?.message}`);
       return { success: false, message: err?.message || 'No se pudo crear el usuario.' };
     }
+  }
+
+  /**
+   * El usuario pedido o, si tiene historial de una cuenta eliminada, el primer
+   * sufijo libre (ver usuario-unico.rules).
+   */
+  private async usuarioSinHistorial(pedido: string, conSesion?: Set<string>): Promise<string | null> {
+    const [usuarios, pagos, acuerdos] = await Promise.all([
+      this.firebase.liveVal<Record<string, any>>(MIRROR_USERS),
+      this.firebase.liveVal<Record<string, any>>('mirror/pagos'),
+      this.firebase.liveVal<Record<string, any>>('mirror/acuerdos'),
+    ]);
+    const perfiles = Object.entries(usuarios || {}).map(([k, u]) => ({ ...(u as any), usuario: (u as any)?.usuario ?? k }));
+    const existentes = new Set<string>();
+    for (const u of perfiles) existentes.add(String(u.usuario).trim().toLowerCase());
+    const historial = usuariosConHistorial(
+      Object.values(pagos || {}) as any[],
+      Object.values(acuerdos || {}) as any[],
+      perfiles,
+    );
+    for (const s of conSesion || []) historial.add(String(s).trim().toLowerCase());
+    return usuarioLibre(pedido, existentes, historial);
   }
 
   /**
