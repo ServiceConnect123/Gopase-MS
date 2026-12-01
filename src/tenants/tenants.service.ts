@@ -219,9 +219,9 @@ export class TenantsService {
     if (input.nombre !== undefined && String(input.nombre).trim().length < 3) {
       return { success: false, message: 'Escribe el nombre completo del inquilino.' };
     }
-    if (input.phone !== undefined && String(input.phone).replace(/\D/g, '').length < 7) {
-      return { success: false, message: 'El celular no es válido.' };
-    }
+    // Al editar el celular es opcional (no se envía acceso); si viene, válido.
+    const errorCelular = input.phone !== undefined ? errorCelularInquilino(input.phone, false) : null;
+    if (errorCelular) return { success: false, message: errorCelular };
 
     const perfil = await this.users.update(usuario, {
       nombre: input.nombre !== undefined ? String(input.nombre).trim() : undefined,
