@@ -125,7 +125,10 @@ function escenario() {
     },
   });
   const enviados = [];
-  const invite = { sendCredentials: async (u, c) => { enviados.push([u, c]); return { success: true }; } };
+  const invite = {
+    sendCredentials: async (u, c) => { enviados.push([u, c]); return { success: true }; },
+    generateTempAccess: async (u) => ({ success: true, usuario: u, password: 'Temp-123abc', acceso: { etiqueta: 'Usuario', valor: u } }),
+  };
   return { fb, enviados, svc: new TenantsService(fb, fakeUsers(fb), invite) };
 }
 
@@ -154,6 +157,17 @@ test('usuario único aunque se repita el nombre', async () => {
   await svc.crear('carlos', nuevo);
   const r2 = await svc.crear('carlos', { ...nuevo, enviarAcceso: false });
   assert.strictEqual(r2.usuario, 'anagomez2');
+});
+
+test('sin WhatsApp el celular es opcional y el propietario recibe la clave temporal', async () => {
+  const { svc, enviados } = escenario();
+  const r = await svc.crear('carlos', { ...nuevo, phone: '', enviarAcceso: false });
+  assert.strictEqual(r.success, true);
+  assert.strictEqual(r.credenciales.usuario, r.usuario);
+  assert.ok(r.credenciales.password);
+  assert.deepStrictEqual(enviados, [], 'no envía nada por WhatsApp');
+  assert.match((await svc.crear('carlos', { ...nuevo, phone: '12', enviarAcceso: false })).message, /no es válido/);
+  assert.match((await svc.crear('carlos', { ...nuevo, phone: '' })).message, /celular/, 'con WhatsApp sigue siendo obligatorio');
 });
 
 test('solo un propietario con unidad puede crear inquilinos', async () => {

@@ -13,6 +13,7 @@
 //      del módulo activity-audit (AUDIT_FIREBASE_DATABASE_URL).
 //    - Los usuarios sin sesión registrada se consideran "nunca ingresaron".
 //    - El admin puede enviarles su usuario + una contraseña temporal por WhatsApp.
+import { randomInt } from 'crypto';
 import { Injectable, Logger, Inject, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -26,6 +27,7 @@ import {
   advertencias, limpiarDatos, normTelefono, requiereAprobacion, solicitudRepetida,
 } from './registro-solicitudes.rules';
 import { LoginCon, loginConPorDefecto, normLoginCon, textoAcceso, validarLoginCon } from './login-acceso.rules';
+import { frontendUrl } from '../common/app-env';
 
 const MIRROR_USERS = 'mirror/usuarios';
 const INVITE_TOKENS_PATH = 'mirror/inviteTokens';
@@ -52,7 +54,7 @@ export class UsersInviteService {
   ) {
     this.emailDomain = this.config.get<string>('AUTH_EMAIL_DOMAIN', 'gopase.local');
     // URL del frontend para construir el link del QR.
-    this.frontendUrl = this.config.get<string>('FRONTEND_URL', 'https://gopasehome.site').replace(/\/$/, '');
+    this.frontendUrl = frontendUrl(this.config.get<string>('FRONTEND_URL'));
   }
 
   private safeKey(s: string): string {
@@ -582,13 +584,18 @@ export class UsersInviteService {
     const digits = '23456789';
     const symbols = '!@#$%&*';
     const all = upper + lower + digits + symbols;
-    const rand = (chars: string) => chars[Math.floor(Math.random() * chars.length)];
+    const rand = (chars: string) => chars[randomInt(chars.length)];
     // Garantiza al menos uno de cada tipo.
     const parts = [rand(upper), rand(lower), rand(lower), rand(lower), rand(digits), rand(digits), rand(symbols)];
     // Rellena hasta 12 con caracteres aleatorios del conjunto completo.
     while (parts.length < 12) parts.push(rand(all));
     // Mezcla para que los tipos no queden en posición fija.
-    return parts.sort(() => Math.random() - 0.5).join('');
+    // Fisher-Yates con aleatoriedad criptográfica.
+    for (let i = parts.length - 1; i > 0; i--) {
+      const j = randomInt(i + 1);
+      [parts[i], parts[j]] = [parts[j], parts[i]];
+    }
+    return parts.join('');
   }
 
   private generarUsuarioBase(nombre: string): string {

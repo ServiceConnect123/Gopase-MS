@@ -272,7 +272,7 @@ export class UsersService {
       };
     } catch (err: any) {
       this.logger.error(`[users] create ${key} falló: ${err?.message}`);
-      return { success: false, message: err?.message || 'No se pudo crear el usuario.' };
+      return { success: false, message: mensajeErrorAuth(err, 'No se pudo crear el usuario.') };
     }
   }
 
@@ -377,7 +377,7 @@ export class UsersService {
       return { success: true, message: 'Usuario actualizado.' };
     } catch (err: any) {
       this.logger.error(`[users] update ${key} falló: ${err?.message}`);
-      return { success: false, message: err?.message || 'No se pudo actualizar el usuario.' };
+      return { success: false, message: mensajeErrorAuth(err, 'No se pudo actualizar el usuario.') };
     }
   }
 
@@ -398,7 +398,7 @@ export class UsersService {
       return { success: true, message: 'Usuario eliminado.' };
     } catch (err: any) {
       this.logger.error(`[users] delete ${key} falló: ${err?.message}`);
-      return { success: false, message: err?.message || 'No se pudo eliminar el usuario.' };
+      return { success: false, message: mensajeErrorAuth(err, 'No se pudo eliminar el usuario.') };
     }
   }
 }

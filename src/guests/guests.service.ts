@@ -4,6 +4,7 @@ import * as QRCode from 'qrcode';
 import { FirebaseService } from '../firebase/firebase.service';
 import { horaColombia, hoyISO } from '../tenants/tenant-rules';
 import { firmaEnlace, firmaValida, generarCodigo, mensajeCompartir, normCodigoInvitado, validezQr } from './guest-qr';
+import { frontendUrl } from '../common/app-env';
 
 /**
  * CRUD de invitados (hoja 'vigilantes') contra Firebase (RTDB mirror/invitados).
@@ -36,7 +37,7 @@ export class GuestsService {
     config: ConfigService,
   ) {
     this.secreto = config.get<string>('JWT_SECRET', 'gopase-dev-secret-change-me');
-    this.frontendUrl = config.get<string>('FRONTEND_URL', 'https://gopasehome.site').replace(/\/$/, '');
+    this.frontendUrl = frontendUrl(config.get<string>('FRONTEND_URL'));
   }
 
   private safeKey(raw: unknown): string {

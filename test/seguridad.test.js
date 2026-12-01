@@ -86,3 +86,10 @@ test('la referencia ePayco debe ser del mismo conjunto, plan y monto', () => {
 test('refKey limpia caracteres prohibidos de RTDB', () => {
   assert.equal(e.refKey('12.3#4/5'), '12_3_4_5');
 });
+
+const ae = require(path.join(dist, 'users/auth-error.rules.js'));
+test('los errores de Firebase Auth llegan en español', () => {
+  assert.match(ae.mensajeErrorAuth({ code: 'auth/email-already-exists', message: 'The email address is already in use by another account.' }, 'x'), /Ya existe una cuenta con ese correo/);
+  assert.strictEqual(ae.mensajeErrorAuth({ message: 'The email address is improperly formatted.' }, 'No se pudo.'), 'No se pudo.');
+  assert.strictEqual(ae.mensajeErrorAuth({ message: 'El usuario ya existe.' }, 'No se pudo.'), 'El usuario ya existe.');
+});
