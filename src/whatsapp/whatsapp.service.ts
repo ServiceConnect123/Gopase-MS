@@ -29,6 +29,9 @@ import {
 import { Entrega, SentMessageStore } from './sent-message.store';
 import { SessionLock } from './session-lock';
 import { resolverWaVersion, WaVersion } from './wa-version';
+import { CanalWsp, sesionesCandidatas } from './remitente.rules';
+
+export type { CanalWsp } from './remitente.rules';
 import {
   FotosRecientes,
   MensajeConImagen,
@@ -183,6 +186,17 @@ export interface MensajeEntrante {
 }
 
 /** Mensaje sin #pago que parece un pago (foto o texto): solo metadatos, nada descargado. */
+/** Mensaje privado al número GLOBAL de GoPase (lo atiende el agente). */
+export interface MensajeAgente {
+  chatJid: string;
+  /** Teléfono del remitente (dígitos), si WhatsApp lo expone. */
+  telefono: string;
+  texto: string;
+  tieneImagen: boolean;
+  /** Nombre de perfil de WhatsApp (pushName). */
+  nombre: string;
+}
+
 export interface MensajeSinPago {
   conjunto: string;
   esGrupo: boolean;
@@ -217,6 +231,9 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
   private readonly lectura = new Map<string, { conjunto: string; grupos: Set<string>; chats: boolean }>();
   private manejadorEntrantes: ((m: MensajeEntrante) => Promise<void>) | null = null;
   private manejadorSinPago: ((m: MensajeSinPago) => Promise<void>) | null = null;
+  /** Agente de GoPase: mensajes privados al número global. */
+  private manejadorAgente: ((m: MensajeAgente) => Promise<void>) | null = null;
+
   /** Fotos sin #pago recientes (solo referencia, en memoria, 5 min) por si el #pago llega aparte. */
   private readonly fotosRecientes = new FotosRecientes(Math.max(60_000, Number(process.env.WSP_FOTO_VENTANA_MS) || 5 * 60_000));
   private readonly contadorLectura = new Map<string, { inicio: number; n: number }>();
@@ -712,6 +729,12 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     // tras un reinicio de Render.
     session.sock.ev.on('messages.upsert', ({ messages }) => {
       for (const msg of messages) {
+        // Número GLOBAL de GoPase: chats privados -> agente de atención.
+        if (session.key === WhatsappService.DEFAULT_KEY && this.esChatPrivado(msg.key?.remoteJid)) {
+          if (!msg.key?.fromMe && msg.message && this.manejadorAgente) {
+            this.entregarAgente(msg).catch((e) => this.logger.warn(`[agente] Mensaje no procesado: ${e?.message}`));
+          }
+        }
         // Solo los mensajes PROPIOS: getMessage() los pide para reenviar la
         // copia al teléfono principal. Guardar los entrantes solo llenaba RAM.
         if (msg.key?.fromMe && msg.key?.id && msg.message) {
@@ -940,6 +963,37 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     this.manejadorEntrantes = fn;
   }
 
+  // ------------------------------------------------------------------
+  // Agente de GoPase (número global)
+  // ------------------------------------------------------------------
+
+  /** Registra quién atiende los mensajes privados al número global. */
+  alRecibirAgente(fn: (m: MensajeAgente) => Promise<void>): void {
+    this.manejadorAgente = fn;
+  }
+
+  /** Responde en un chat privado desde el número global de GoPase. */
+  async responderGlobal(jid: string, texto: string): Promise<boolean> {
+    return this.responder('', jid, texto);
+  }
+
+  private esChatPrivado(jid: unknown): boolean {
+    const j = String(jid || '');
+    return /@(s\.whatsapp\.net|lid)$/.test(j) && !isJidGroup(j);
+  }
+
+  private async entregarAgente(msg: any): Promise<void> {
+    const chatJid = String(msg.key?.remoteJid || '');
+    const m = desenvolver(msg.message);
+    if (!m || !chatJid) return;
+    const texto = textoDe(m);
+    const tieneImagen = !!imagenDe(m);
+    if (!texto && !tieneImagen) return;
+    const pn = String((msg.key as any)?.senderPn || (msg.key as any)?.participantPn || '');
+    const telefono = (/@s\.whatsapp\.net$/.test(chatJid) ? chatJid : pn).split('@')[0].split(':')[0].replace(/\D/g, '');
+    await this.manejadorAgente!({ chatJid, telefono, texto: texto || '', tieneImagen, nombre: String(msg.pushName || '') });
+  }
+
   /** Mensajes sin #pago que parecen un pago (para la inducción del formato). */
   alRecibirSinPago(fn: (m: MensajeSinPago) => Promise<void>): void {
     this.manejadorSinPago = fn;
@@ -966,13 +1020,15 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
    */
   private decisionLectura(session: WhatsappSession, node: any): 'leer' | 'encolar' | 'ignorar' {
     const cfg = this.lectura.get(session.key);
-    if (!cfg) return 'ignorar';
+    // Número global con el agente de GoPase activo: se leen sus chats privados.
+    const agente = session.key === WhatsappService.DEFAULT_KEY && !!this.manejadorAgente;
+    if (!cfg && !agente) return 'ignorar';
     const a = node?.attrs || {};
     const from = String(a.from || '');
     if (!from || a.category === 'peer' || a.recipient) return 'ignorar';
     let permitido = false;
-    if (isJidGroup(from)) permitido = cfg.grupos.has(from);
-    else if (/@(s\.whatsapp\.net|lid)$/.test(from)) permitido = cfg.chats;
+    if (isJidGroup(from)) permitido = !!cfg?.grupos.has(from);
+    else if (/@(s\.whatsapp\.net|lid)$/.test(from)) permitido = agente || !!cfg?.chats;
     if (!permitido) return 'ignorar';
     if (this.colasLectura.get(session.key)?.nodos.length) return 'encolar'; // respeta el orden
     const ahora = Date.now();
@@ -1313,25 +1369,39 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
   // ---------------------------------------------------------------------------
 
   /**
-   * Resuelve el socket a usar para enviar: prioriza la sesión del conjunto si
-   * está conectada; si no, cae a la sesión por defecto (número global).
+   * Resuelve el socket a usar para enviar según el canal (ver remitente.rules):
+   * 'conjunto' = el del conjunto y, si no, el de GoPase; 'gopase' = el de
+   * GoPase y, si no, el del conjunto; 'soloConjunto' = solo el del conjunto.
    */
-  private resolveSenderSession(conjunto?: string | null): WhatsappSession | null {
-    const key = this.normalizeKey(conjunto);
-    const own = this.sessions.get(key);
-    if (own?.ready && own.sock) return own;
-
-    // Fallback: sesión por defecto (compatibilidad con el número global).
-    const def = this.sessions.get(WhatsappService.DEFAULT_KEY);
-    if (def?.ready && def.sock) {
-      if (key !== WhatsappService.DEFAULT_KEY) {
-        this.logger.debug(
-          `[${key}] sin sesión propia conectada; se usa la sesión por defecto.`,
-        );
+  private resolveSenderSession(conjunto?: string | null, canal: CanalWsp = 'conjunto'): WhatsappSession | null {
+    const candidatas = sesionesCandidatas(this.normalizeKey(conjunto), canal);
+    for (const [i, k] of candidatas.entries()) {
+      const s = this.sessions.get(k);
+      if (s?.ready && s.sock) {
+        if (i > 0) this.logger.debug(`[${candidatas[0]}] no está conectada; se envía por [${k}] (canal ${canal}).`);
+        return s;
       }
-      return def;
     }
     return null;
+  }
+
+  /**
+   * ¿El conjunto tiene SU número vinculado? Conectado, o reconectando sin pedir
+   * QR/código (un reinicio o corte breve no debe frenar un envío masivo: la
+   * cola espera a que vuelva).
+   */
+  conjuntoVinculado(conjunto?: string | null): boolean {
+    const key = this.normalizeKey(conjunto);
+    if (key === WhatsappService.DEFAULT_KEY) return false;
+    const s = this.sessions.get(key);
+    if (!s || s.stopped) return false;
+    if (s.ready && s.sock) return true;
+    return !s.currentQr && !s.pairingCode && (s.connecting || s.waitingLock || s.lockHeld);
+  }
+
+  /** ¿Hay una sesión conectada para enviar por este canal? */
+  puedeEnviar(conjunto?: string | null, canal: CanalWsp = 'conjunto'): boolean {
+    return !!this.resolveSenderSession(conjunto, canal);
   }
 
   /** Envía texto. Devuelve true si salió. Ver `sendMessageDetailed` para el motivo. */
@@ -1339,16 +1409,18 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     phone: string | number,
     text: string,
     conjunto?: string | null,
+    canal: CanalWsp = 'conjunto',
   ): Promise<boolean> {
-    return (await this.sendMessageDetailed(phone, text, conjunto)).ok;
+    return (await this.sendMessageDetailed(phone, text, conjunto, canal)).ok;
   }
 
   async sendMessageDetailed(
     phone: string | number,
     text: string,
     conjunto?: string | null,
+    canal: CanalWsp = 'conjunto',
   ): Promise<SendResult> {
-    return this.deliver(phone, { text }, conjunto);
+    return this.deliver(phone, { text }, conjunto, canal);
   }
 
   /**
@@ -1360,16 +1432,18 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     phone: string | number,
     opts: { imageUrl?: string; imageBase64?: string; caption?: string },
     conjunto?: string | null,
+    canal: CanalWsp = 'conjunto',
   ): Promise<boolean> {
-    return (await this.sendImageDetailed(phone, opts, conjunto)).ok;
+    return (await this.sendImageDetailed(phone, opts, conjunto, canal)).ok;
   }
 
   async sendImageDetailed(
     phone: string | number,
     opts: { imageUrl?: string; imageBase64?: string; caption?: string },
     conjunto?: string | null,
+    canal: CanalWsp = 'conjunto',
   ): Promise<SendResult> {
-    if (!this.resolveSenderSession(conjunto)) {
+    if (!this.resolveSenderSession(conjunto, canal)) {
       this.logger.warn('WhatsApp no está listo. Imagen no enviada.');
       return { ok: false, reason: 'sin_sesion' };
     }
@@ -1388,12 +1462,12 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
 
     if (!buffer || buffer.length === 0) {
       // Si no se logró obtener la imagen pero hay caption, al menos manda el texto.
-      if (opts.caption) return this.deliver(phone, { text: opts.caption }, conjunto);
+      if (opts.caption) return this.deliver(phone, { text: opts.caption }, conjunto, canal);
       this.logger.warn('No se pudo obtener la imagen a enviar.');
       return { ok: false, reason: 'error', error: 'No se pudo obtener la imagen.' };
     }
 
-    return this.deliver(phone, { image: buffer, caption: opts.caption || undefined }, conjunto);
+    return this.deliver(phone, { image: buffer, caption: opts.caption || undefined }, conjunto, canal);
   }
 
   /**
@@ -1405,13 +1479,14 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     phone: string | number,
     content: { text: string } | { image: Buffer; caption?: string },
     conjunto?: string | null,
+    canal: CanalWsp = 'conjunto',
   ): Promise<SendResult> {
     // Nunca enviar un mensaje de texto vacío (llega como burbuja en blanco).
     if ('text' in content && !String(content.text ?? '').trim()) {
       this.logger.warn(`Mensaje vacío para ${phone}: no se envía.`);
       return { ok: false, reason: 'texto_vacio', error: 'El mensaje está vacío.' };
     }
-    const session = this.resolveSenderSession(conjunto) ?? (await this.esperarSesion(conjunto));
+    const session = this.resolveSenderSession(conjunto, canal) ?? (await this.esperarSesion(conjunto, canal));
     if (!session) {
       this.logger.warn('WhatsApp no está listo. Mensaje no enviado.');
       return { ok: false, reason: 'sin_sesion' };
@@ -1457,15 +1532,14 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
    * de un deploy en que la conexión pasa de una instancia a otra), espera hasta
    * `maxMs` a que quede lista en lugar de fallar el envío.
    */
-  private async esperarSesion(conjunto?: string | null, maxMs = 20_000): Promise<WhatsappSession | null> {
+  private async esperarSesion(conjunto?: string | null, canal: CanalWsp = 'conjunto', maxMs = 20_000): Promise<WhatsappSession | null> {
     const enTransito = (s?: WhatsappSession) => !!s && !s.stopped && (s.connecting || s.waitingLock || (s.lockHeld && !s.ready));
-    const propia = this.sessions.get(this.normalizeKey(conjunto));
-    const def = this.sessions.get(WhatsappService.DEFAULT_KEY);
-    if (!enTransito(propia) && !enTransito(def)) return null;
+    const candidatas = sesionesCandidatas(this.normalizeKey(conjunto), canal);
+    if (!candidatas.some((k) => enTransito(this.sessions.get(k)))) return null;
     const hasta = Date.now() + maxMs;
     while (Date.now() < hasta && !this.shuttingDown) {
       await new Promise((r) => setTimeout(r, 500));
-      const s = this.resolveSenderSession(conjunto);
+      const s = this.resolveSenderSession(conjunto, canal);
       if (s) return s;
     }
     return null;

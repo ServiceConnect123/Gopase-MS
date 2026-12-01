@@ -24,6 +24,7 @@ import { CommunityReportsModule } from './community-reports/community-reports.mo
 import { NoticiasModule } from './noticias/noticias.module';
 import { AvisosModule } from './avisos/avisos.module';
 import { AnunciosModule } from './anuncios/anuncios.module';
+import { AgenteModule } from './agente/agente.module';
 import { PagosWspModule } from './pagos-whatsapp/pagos-wsp.module';
 import { BillingModule } from './billing/billing.module';
 import { PlansModule } from './plans/plans.module';
@@ -121,6 +122,7 @@ import { auditEnv } from './common/app-env';
     AvisosModule,
     AnunciosModule,
     PagosWspModule,
+    AgenteModule,
     BillingModule,
     PlansModule,
     TenantsModule,
