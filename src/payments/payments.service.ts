@@ -1,7 +1,7 @@
 import { destinosValidos, listaMetodos, tarifaDeUsuario } from '../cuota/cuota.rules';
 import { runFinanceChat, type ChatTurn, type OwnerRow } from './finance-chat.ai';
 import { claveCache, generarConIA, guardarCache, hoyColombia, leerCache, parsearJsonIA, reducirImagen } from '../ai/gemini';
-import { tieneCartera } from '../tenants/tenant-rules';
+import { pagaCuota } from '../tenants/tenant-rules';
 import { pagosDelConjunto } from './pagos-conjunto.rules';
 import { Injectable, Logger } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
@@ -365,7 +365,7 @@ export class PaymentsService {
     ]);
     const pagos = this.filterPagosByYear(pagosAll, year);
 
-    let users = usuarios.filter((u) => tieneCartera(u.rol));
+    let users = usuarios.filter((u) => pagaCuota(u));
     if (!isSuperAdmin && conjunto) {
       users = users.filter((u) => (u.conjunto || '') === conjunto);
     }
@@ -648,7 +648,7 @@ export class PaymentsService {
     const now = new Date();
     const diaDelMes = now.getDate();
 
-    let users = usuarios.filter((u) => tieneCartera(u.rol));
+    let users = usuarios.filter((u) => pagaCuota(u));
     if (!isSuperAdmin && conjunto) {
       users = users.filter((u) => (u.conjunto || '') === conjunto);
     }
@@ -741,7 +741,7 @@ export class PaymentsService {
       this.readCollection<Usuario>('usuarios'),
     ]);
     const pagos = this.filterPagosByYear(pagosAll, year);
-    let users = usuarios.filter((u) => tieneCartera(u.rol));
+    let users = usuarios.filter((u) => pagaCuota(u));
     if (conjunto) users = users.filter((u) => (u.conjunto || '') === conjunto);
 
     const debtors = users
