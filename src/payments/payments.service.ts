@@ -35,6 +35,8 @@ export interface Pago {
   dupOk?: boolean;
   /** Fecha/hora de creación del registro (ISO). Vacía en pagos antiguos. */
   createdAt?: string;
+  /** Conjunto del pago (pagos registrados desde Firebase; vacío en algunos antiguos). */
+  conjunto?: string;
 }
 
 interface Usuario {
@@ -708,10 +710,8 @@ export class PaymentsService {
     const pagos = year > 0 ? this.pagosDelAnio(pagosAll, year) : pagosAll;
     let filtered = pagos;
     if (!isSuperAdmin && conjunto) {
-      const usuariosDelConjunto = new Set(
-        usuarios.filter((u) => (u.conjunto || '') === conjunto).map((u) => u.usuario),
-      );
-      filtered = pagos.filter((p) => usuariosDelConjunto.has(p.usuario));
+      const esDelConjunto = pagosDelConjunto(usuarios, conjunto);
+      filtered = pagos.filter(esDelConjunto);
     }
     return filtered.map((p) => this.withPositionalAliases(p));
   }
@@ -854,10 +854,7 @@ export class PaymentsService {
     // Pagos del conjunto (todos los años), solo Confirmado.
     let pagosConjunto = pagosAll;
     if (!isSuperAdmin && conjunto) {
-      const delConjunto = new Set(
-        usuarios.filter((u) => (u.conjunto || '') === conjunto).map((u) => u.usuario),
-      );
-      pagosConjunto = pagosAll.filter((p) => delConjunto.has(p.usuario));
+      pagosConjunto = pagosAll.filter(pagosDelConjunto(usuarios, conjunto));
     }
     // Lo recibido de un pago parcial también es dinero en caja.
     const pagosConfirmados = pagosConjunto.filter(
