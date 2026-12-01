@@ -18,8 +18,8 @@ import {
   leerRespuestaAgente,
   pideHumano,
   promptAgente,
+  contactoAdministracion,
   proximoMesPorPagar,
-  rolDe,
   textoZona,
   textoContexto,
   textoEscalamiento,
@@ -273,10 +273,7 @@ export class AgenteService implements OnModuleInit {
     // Datos generales del conjunto: los puede consultar cualquier residente o admin del conjunto.
     if (conj) {
       const usuarios = await this.firebase.liveValues<any>('mirror/usuarios').catch(() => [] as any[]);
-      const admins = usuarios
-        .filter((x) => n(x?.conjunto) === n(conjunto) && rolDe(x) === 'admin')
-        .map((x) => String(x?.nombre || '').trim())
-        .filter(Boolean);
+      const admin = contactoAdministracion(conj, usuarios);
       const titularU =
         u._rol === 'inquilino' && u.inquilino?.propietario
           ? usuarios.find((x) => n(x?.usuario) === n(u.inquilino.propietario)) || u
@@ -286,8 +283,9 @@ export class AgenteService implements OnModuleInit {
       const dias = Number(conj?.diasGraciaPropietario);
       c.infoConjunto = {
         direccion: String(conj?.direccion || '').trim() || undefined,
-        administrador: String(conj?.adminNombre || '').trim() || admins.slice(0, 2).join(' y ') || undefined,
-        contactoAdministracion: String(conj?.adminWhatsapp || '').trim() || undefined,
+        // De la administración solo nombre y número de contacto.
+        administrador: admin.nombre,
+        contactoAdministracion: admin.telefono,
         cuota: cuota || undefined,
         diasGracia: Number.isFinite(dias) && dias > 0 ? dias : undefined,
         zonas: zonas

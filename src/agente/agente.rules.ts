@@ -143,6 +143,24 @@ export function proximoMesPorPagar(estadosPorAnio: Array<{ anio: number; estados
   return '';
 }
 
+/**
+ * Contacto de la administración que el agente puede compartir: SOLO nombre y
+ * número. Primero el configurado en el conjunto (adminNombre / adminWhatsapp);
+ * si falta, el primer usuario admin del conjunto que tenga ese dato.
+ */
+export function contactoAdministracion(conj: any, usuarios: any[]): { nombre?: string; telefono?: string } {
+  const admins = (usuarios || []).filter(
+    (u) => rolDe(u) === 'admin' && (norm(u?.conjunto) === norm(conj?.nombre) || (!!conj?.id && norm(u?.conjunto) === norm(conj.id))),
+  );
+  const tel = (t: unknown) => {
+    const d = ult10(t);
+    return d.length === 10 ? `+57 ${d}` : '';
+  };
+  const nombre = String(conj?.adminNombre || '').trim() || String(admins.find((u) => String(u?.nombre || '').trim())?.nombre || '').trim();
+  const telefono = tel(conj?.adminWhatsapp) || tel(admins.find((u) => tel(u?.phone))?.phone);
+  return { nombre: nombre || undefined, telefono: telefono || undefined };
+}
+
 /** Texto de una zona común: "Salón social (8:00–22:00, $20.000/hora)". */
 export function textoZona(z: any): string {
   const nombre = String(z?.nombre || '').trim();
@@ -182,7 +200,7 @@ export function textoContexto(c: ContextoAgente): string {
     l.push('DATOS DEL CONJUNTO:');
     if (i.direccion) l.push(`  Dirección: ${i.direccion}`);
     if (i.administrador) l.push(`  Administrador(a): ${i.administrador}`);
-    if (i.contactoAdministracion) l.push(`  WhatsApp de la administración: ${i.contactoAdministracion}`);
+    if (i.contactoAdministracion) l.push(`  Número de contacto de la administración: ${i.contactoAdministracion}`);
     if (i.cuota) l.push(`  Cuota de administración de esta unidad: ${pesos(i.cuota)} al mes`);
     if (i.diasGracia != null) l.push(`  Plazo para pagar el mes: hasta el día ${i.diasGracia} (días de gracia)`);
     if (i.zonas?.length) l.push(`  Zonas comunes que se pueden reservar en la app: ${i.zonas.join('; ')}`);
@@ -210,6 +228,7 @@ Responde en español de Colombia, cálido y breve (máximo 5 líneas, sin markdo
 
 REGLAS:
 - Solo usa los DATOS DEL USUARIO, los DATOS DEL CONJUNTO y la GUÍA. No inventes cifras, fechas, años, cuentas ni funciones; el próximo mes por pagar dilo tal cual aparece.
+- Del administrador SOLO puedes dar su nombre y su número de contacto (ningún otro dato personal).
 - Responde las preguntas generales del conjunto (administrador, contacto de la administración, dirección, cuota, plazo de pago, zonas comunes, cómo pagar) con los DATOS DEL CONJUNTO.
 - Si un dato del conjunto no está, dilo con naturalidad y sugiere escribir a la administración (con su WhatsApp si lo tienes). Eso NO es motivo para escalar.
 - Habla solo de la cuenta de esta persona; nunca des datos de otros residentes.

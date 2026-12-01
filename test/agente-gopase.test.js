@@ -130,7 +130,7 @@ test('textoZona y datos del conjunto en el contexto', () => {
   });
   assert.match(t, /Próximo mes por pagar: Enero 2027/);
   assert.match(t, /Administrador\(a\): Ana Pérez/);
-  assert.match(t, /WhatsApp de la administración: 3001234567/);
+  assert.match(t, /Número de contacto de la administración: 3001234567/);
   assert.match(t, /\$60\.000 al mes/);
   assert.match(t, /hasta el día 10/);
   assert.match(t, /Salón social/);
@@ -140,4 +140,16 @@ test('el prompt pide responder preguntas generales del conjunto sin escalar', ()
   const p = R.promptAgente({ contexto: 'x', historial: [], mensaje: '¿quién es el administrador?', hoy: 'hoy' });
   assert.match(p, /preguntas generales del conjunto/);
   assert.match(p, /NO es motivo para escalar/);
+});
+
+test('contactoAdministracion: solo nombre y número (del conjunto o del usuario admin)', () => {
+  const usuarios = [
+    { usuario: 'adm', nombre: 'Ana Pérez', rol: 'admin', conjunto: 'Villa', phone: '3001234567', email: 'ana@x.co', docNum: '123' },
+    { usuario: 'otro', nombre: 'Otro', rol: 'admin', conjunto: 'Otra', phone: '3009999999' },
+  ];
+  assert.deepStrictEqual(R.contactoAdministracion({ nombre: 'Villa' }, usuarios), { nombre: 'Ana Pérez', telefono: '+57 3001234567' });
+  assert.deepStrictEqual(R.contactoAdministracion({ nombre: 'Villa', adminNombre: 'Admin Villa', adminWhatsapp: '573110001122' }, usuarios), { nombre: 'Admin Villa', telefono: '+57 3110001122' });
+  assert.deepStrictEqual(R.contactoAdministracion({ nombre: 'Sin admin' }, usuarios), { nombre: undefined, telefono: undefined });
+  const p = R.promptAgente({ contexto: 'x', historial: [], mensaje: 'y', hoy: 'z' });
+  assert.match(p, /SOLO puedes dar su nombre y su número de contacto/);
 });
