@@ -730,6 +730,9 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     session.sock.ev.on('messages.upsert', ({ messages }) => {
       for (const msg of messages) {
         // Número GLOBAL de GoPase: chats privados -> agente de atención.
+        if (session.key === WhatsappService.DEFAULT_KEY && !msg.key?.fromMe && !this.esChatPrivado(msg.key?.remoteJid)) {
+          this.logger.log(`[agente] Mensaje al número global que no es de chat privado: se ignora.`);
+        }
         if (session.key === WhatsappService.DEFAULT_KEY && this.esChatPrivado(msg.key?.remoteJid)) {
           if (!msg.key?.fromMe && msg.message && this.manejadorAgente) {
             this.entregarAgente(msg).catch((e) => this.logger.warn(`[agente] Mensaje no procesado: ${e?.message}`));
@@ -1035,6 +1038,9 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     if (isJidGroup(from)) permitido = !!cfg?.grupos.has(from);
     else if (/@(s\.whatsapp\.net|lid)$/.test(from)) permitido = agente || !!cfg?.chats;
     if (!permitido) return 'ignorar';
+    if (agente && !isJidGroup(from)) {
+      this.logger.log(`[agente] Mensaje privado entrante al número global (${from.endsWith('@lid') ? 'lid' : 'pn'}${a.type ? `, ${a.type}` : ''}): se lee.`);
+    }
     if (this.colasLectura.get(session.key)?.nodos.length) return 'encolar'; // respeta el orden
     const ahora = Date.now();
     const c = this.contadorLectura.get(session.key) || { inicio: ahora, n: 0 };
