@@ -6,6 +6,7 @@ import { claveTemporalAleatoria } from '../auth/clave-temporal.util';
 import { conPropietario } from '../tenants/tenant-rules';
 import { conflictoLogin, normLoginCon, validarLoginCon } from './login-acceso.rules';
 import { usuarioLibre, usuariosConHistorial } from './usuario-unico.rules';
+import { mensajeErrorAuth } from './auth-error.rules';
 
 /**
  * CRUD de usuarios contra Firebase (RTDB mirror/usuarios + Firebase Auth).
