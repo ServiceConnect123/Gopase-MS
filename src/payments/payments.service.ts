@@ -2,6 +2,7 @@ import { destinosValidos, listaMetodos, tarifaDeUsuario } from '../cuota/cuota.r
 import { runFinanceChat, type ChatTurn, type OwnerRow } from './finance-chat.ai';
 import { claveCache, generarConIA, guardarCache, hoyColombia, leerCache, parsearJsonIA, reducirImagen } from '../ai/gemini';
 import { hoyISO, pagaCuota } from '../tenants/tenant-rules';
+import { armarRecordatorio, MesMora, mesesEnMora, PlantillasMora } from './recordatorio-mora.rules';
 import { pagosDelConjunto } from './pagos-conjunto.rules';
 import { Injectable, Logger } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
@@ -733,6 +734,59 @@ export class PaymentsService {
       dato_7: p.referencia ?? '',
       dato_8: (p as any).tipoRecaudo || 'Administración',
     };
+  }
+
+  /**
+   * Deudores con meses VENCIDOS en mora, cada uno con sus meses, su total y el
+   * mensaje de recordatorio ya armado (ver recordatorio-mora.rules). Misma
+   * regla de meses que la lista de Pagos (no cuentan los en revisión ni los
+   * anteriores al ingreso); el mes en curso no cuenta y el anterior tampoco
+   * durante los días de gracia del conjunto. Del año anterior solo cuentan los
+   * meses de quien ya tenía pagos registrados ese año (si no, todo el año
+   * saldría en mora para quien empezó a usar GoPase después).
+   */
+  async getDeudoresMora(
+    conjunto: string,
+    opts: { plantillas?: Partial<PlantillasMora>; hoy?: Date; onlyWithPhone?: boolean } = {},
+  ): Promise<Array<{ username: string; name: string; phone: string; unit: string; meses: MesMora[]; cantidad: number; cuota: number; total: number; mensaje: string }>> {
+    const hoy = opts.hoy || new Date();
+    const anio = hoy.getFullYear();
+    const [pagosAll, usuarios, conjuntos] = await Promise.all([
+      this.readCollection<Pago>('pagos'),
+      this.readCollection<Usuario>('usuarios'),
+      this.firebase.liveValues<any>('mirror/conjuntos').catch(() => [] as any[]),
+    ]);
+    const n = (x: unknown) => String(x ?? '').trim().toLowerCase();
+    const conj = conjuntos.find((c: any) => n(c?.nombre) === n(conjunto) || n(c?.id) === n(conjunto)) || null;
+    const diasGracia = Number(conj?.diasGraciaPropietario ?? 10);
+    const pagosAnio = this.filterPagosByYear(pagosAll, anio);
+    const pagosPrevio = this.filterPagosByYear(pagosAll, anio - 1);
+    const users = usuarios.filter((u) => pagaCuota(u) && (u.conjunto || '') === conjunto);
+
+    const out: Array<{ username: string; name: string; phone: string; unit: string; meses: MesMora[]; cantidad: number; cuota: number; total: number; mensaje: string }> = [];
+    for (const u of users) {
+      const phone = String(u.phone ?? '');
+      if (opts.onlyWithPhone !== false && phone.replace(/\D/g, '').length < 10) continue;
+      const codigos: Record<number, string> = { [anio]: this.monthCodes(pagosAnio, u, anio).months };
+      if (this.pagosDeUsuario(pagosPrevio, u.usuario).length) codigos[anio - 1] = this.monthCodes(pagosPrevio, u, anio - 1).months;
+      const meses = mesesEnMora(codigos, hoy, diasGracia);
+      if (!meses.length) continue;
+      const cuota = conj ? Number(tarifaDeUsuario(conj, u).valor) || 0 : 0;
+      out.push({
+        username: u.usuario,
+        name: u.nombre || u.usuario,
+        phone,
+        unit: u.parcela || '',
+        meses,
+        cantidad: meses.length,
+        cuota,
+        total: cuota * meses.length,
+        mensaje: armarRecordatorio({ usuario: u.usuario, nombre: u.nombre || '', meses, cuota, conjunto: conj?.nombre || conjunto, hoy, plantillas: opts.plantillas }),
+      });
+    }
+    // Primero quienes deben más.
+    out.sort((a, b) => b.cantidad - a.cantidad || a.name.localeCompare(b.name));
+    return out;
   }
 
   /** Deudores de un mes (sin pago confirmado) con teléfono, para recordatorios. */

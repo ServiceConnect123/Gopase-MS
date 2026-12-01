@@ -1,3 +1,4 @@
+import { PLANTILLAS_MORA } from './recordatorio-mora.rules';
 import {
   BadRequestException,
   Body,
@@ -303,6 +304,18 @@ export class PaymentsController {
     const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, { soloPersonal: true });
     const data = await this.payments.getAlDiaReport(alcance.conjunto, alcance.isSuperAdmin);
     return { success: true, data };
+  }
+
+  @ApiOperation({
+    summary: 'Deudores con meses vencidos en mora, cada uno con sus meses, su total y el mensaje de recordatorio armado',
+    description: 'Solo la administración del conjunto. 1 mes / 2 meses / 3 o más (ofrece acuerdo de pago).',
+  })
+  @ApiQuery({ name: 'conjunto', required: false })
+  @Get('debtors-mora')
+  async debtorsMora(@Req() req: any, @Query('conjunto') conjunto?: string) {
+    const alcance = await alcanceDePagos(req, this.firebase, { conjunto }, { soloPersonal: true });
+    const data = await this.payments.getDeudoresMora(alcance.conjunto);
+    return { success: true, data, plantillas: PLANTILLAS_MORA };
   }
 
   @ApiOperation({ summary: 'Deudores de un mes (con teléfono) para recordatorios' })

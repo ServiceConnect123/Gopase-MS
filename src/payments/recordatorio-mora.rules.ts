@@ -1,0 +1,132 @@
+/**
+ * Recordatorio de mora por WhatsApp: a quién se le escribe y qué se le dice.
+ *
+ * Antes el admin elegía UN mes y a todos los que no lo tenían confirmado les
+ * llegaba el mismo texto ({nombre}, {mes}, {año}), incluso por el mes en curso
+ * que aún no vencía. Ahora cada persona recibe un mensaje con SUS meses en mora
+ * y su total, en tres tonos:
+ *   - 1 mes: recordatorio corto.
+ *   - 2 meses: recordatorio con los dos meses.
+ *   - 3 o más (más de 2): se ofrece un acuerdo de pago.
+ * Funciones puras (sin Firebase) para poder probarlas.
+ */
+
+export const MESES_MORA = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+
+export interface MesMora {
+  mes: string;
+  anio: number;
+}
+
+/** Plantillas editables. Variables: {saludo} {nombre} {meses} {total} {cantidad} {conjunto}. */
+export interface PlantillasMora {
+  uno: string;
+  dos: string;
+  acuerdo: string;
+}
+
+export const PLANTILLAS_MORA: PlantillasMora = {
+  uno:
+    '{saludo} Te saludamos de la administración de {conjunto}. Según nuestros registros está pendiente la cuota de *{meses}* ({total}). Si ya la pagaste, responde a este mensaje con el comprobante y lo revisamos. ¡Gracias!',
+  dos:
+    '{saludo} Te escribimos de la administración de {conjunto}. Tienes pendientes *{meses}* ({total}). Si ya pagaste, envíanos el comprobante; si no, puedes ponerte al día cuando te quede bien este mes. ¡Gracias por tu apoyo!',
+  acuerdo:
+    '{saludo} Desde la administración de {conjunto} vemos que hay *{cantidad} meses pendientes* ({meses}, {total}). Sabemos que a veces las cuentas se acumulan; por eso podemos ofrecerte un *acuerdo de pago* en cuotas que se ajuste a ti. Responde a este mensaje y lo revisamos juntos, o entra a GoPase → Acuerdos.',
+};
+
+/** Saludos que se alternan (por persona) para que los mensajes no sean idénticos. */
+const SALUDOS = ['Hola, {nombre} 👋.', '¡Hola, {nombre}! 👋', 'Buen día, {nombre} 👋.', 'Hola, {nombre}. ¿Cómo estás? 👋'];
+
+/**
+ * Meses en mora a partir de los códigos mes a mes por año (los de la lista de
+ * Pagos: p pagado, c por confirmar, m pendiente vencido, d disponible, n no
+ * aplica). Solo cuentan los 'm'. El mes anterior al actual no cuenta mientras
+ * dure la gracia (los primeros `diasGracia` días del mes).
+ */
+export function mesesEnMora(codigosPorAnio: Record<number, string>, hoy: Date, diasGracia = 10): MesMora[] {
+  const out: MesMora[] = [];
+  const anios = Object.keys(codigosPorAnio).map(Number).sort((a, b) => a - b);
+  const actual = hoy.getFullYear() * 12 + hoy.getMonth();
+  const enGracia = hoy.getDate() <= Math.max(0, diasGracia);
+  for (const anio of anios) {
+    const codes = String(codigosPorAnio[anio] || '');
+    for (let i = 0; i < 12; i++) {
+      if (codes[i] !== 'm') continue;
+      const idx = anio * 12 + i;
+      if (idx >= actual) continue; // el mes en curso (o futuro) aún no vence
+      if (enGracia && idx === actual - 1) continue;
+      out.push({ mes: MESES_MORA[i], anio });
+    }
+  }
+  return out;
+}
+
+const idxDe = (m: MesMora) => m.anio * 12 + MESES_MORA.indexOf(m.mes);
+
+/**
+ * Meses en palabras: "noviembre", "octubre y noviembre", "julio a noviembre"
+ * (seguidos), "marzo, mayo y junio"; con el año si cruzan de año o no es el
+ * actual ("noviembre 2025 a enero 2026").
+ */
+export function textoMeses(meses: MesMora[], anioActual: number): string {
+  if (!meses.length) return '';
+  const orden = [...meses].sort((a, b) => idxDe(a) - idxDe(b));
+  const variosAnios = new Set(orden.map((m) => m.anio)).size > 1;
+  const conAnio = variosAnios || orden.some((m) => m.anio !== anioActual);
+  const nombre = (m: MesMora, anio: boolean) => `${m.mes.toLowerCase()}${anio ? ` ${m.anio}` : ''}`;
+  const seguidos = orden.every((m, i) => i === 0 || idxDe(m) === idxDe(orden[i - 1]) + 1);
+  if (orden.length === 1) return nombre(orden[0], conAnio);
+  if (seguidos && orden.length >= 3) {
+    return `${nombre(orden[0], variosAnios)} a ${nombre(orden[orden.length - 1], conAnio)}`;
+  }
+  const partes = orden.map((m) => nombre(m, variosAnios));
+  const texto = `${partes.slice(0, -1).join(', ')} y ${partes[partes.length - 1]}`;
+  return conAnio && !variosAnios ? `${texto} ${orden[0].anio}` : texto;
+}
+
+/** "ADOLFO IGLESIAS" → "Adolfo" (primer nombre, en mayúscula inicial). */
+export function nombrePila(nombre: unknown): string {
+  const w = String(nombre ?? '').trim().split(/\s+/)[0] || '';
+  return w ? w.charAt(0).toLocaleUpperCase('es-CO') + w.slice(1).toLocaleLowerCase('es-CO') : '';
+}
+
+export const pesosCOP = (n: number) => `$${Math.round(n).toLocaleString('es-CO')}`;
+
+/** Número estable por usuario (para alternar el saludo siempre igual para la misma persona). */
+function semilla(s: string): number {
+  // FNV-1a de 32 bits: reparte bien aun con usuarios cortos y parecidos.
+  let h = 0x811c9dc5;
+  for (const c of String(s || '')) {
+    h ^= c.charCodeAt(0);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h;
+}
+
+/** Mensaje de recordatorio para una persona. */
+export function armarRecordatorio(input: {
+  usuario: string;
+  nombre: string;
+  meses: MesMora[];
+  cuota: number;
+  conjunto: string;
+  hoy?: Date;
+  plantillas?: Partial<PlantillasMora>;
+}): string {
+  const hoy = input.hoy || new Date();
+  const cantidad = input.meses.length;
+  if (!cantidad) return '';
+  const p = { ...PLANTILLAS_MORA, ...Object.fromEntries(Object.entries(input.plantillas || {}).filter(([, v]) => String(v || '').trim())) };
+  const plantilla = cantidad === 1 ? p.uno : cantidad === 2 ? p.dos : p.acuerdo;
+  const nombre = nombrePila(input.nombre) || 'vecino';
+  const saludo = SALUDOS[semilla(input.usuario) % SALUDOS.length].replace(/\{nombre\}/g, nombre);
+  const total = input.cuota > 0 ? pesosCOP(input.cuota * cantidad) : 'el valor de la cuota';
+  return String(plantilla)
+    .replace(/\{saludo\}/g, saludo)
+    .replace(/\{nombre\}/g, nombre)
+    .replace(/\{meses\}/g, textoMeses(input.meses, hoy.getFullYear()))
+    .replace(/\{total\}/g, total)
+    .replace(/\{cantidad\}/g, String(cantidad))
+    .replace(/\{conjunto\}/g, input.conjunto || 'tu conjunto')
+    .trim();
+}

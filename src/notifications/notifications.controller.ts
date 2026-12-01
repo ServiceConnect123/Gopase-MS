@@ -263,6 +263,34 @@ export class NotificationsController {
   }
 
   /**
+   * Recordatorio de mora: cada deudor recibe un mensaje con SUS meses vencidos
+   * y su total (1 mes, 2 meses, o 3+ con oferta de acuerdo de pago). Los
+   * destinatarios y los textos se calculan aquí con los datos reales (no los
+   * manda el cliente); el cliente solo puede ajustar las plantillas y elegir a
+   * quiénes (usuarios).
+   */
+  @ApiOperation({ summary: 'Recordatorio de mora personalizado por deudor (meses, total y acuerdo de pago)' })
+  @Post('notify-debtors-mora')
+  @UseGuards(WspAccessGuard)
+  async notifyDebtorsMora(
+    @Req() req: any,
+    @Body() body: { conjunto?: string; usuarios?: string[]; plantillas?: { uno?: string; dos?: string; acuerdo?: string } },
+  ) {
+    const conjunto = String(body?.conjunto ?? '').trim();
+    if (!conjunto) throw new BadRequestException('Indica el conjunto.');
+    await assertConjuntoPermitido(req, this.firebase, conjunto);
+    let deudores = await this.payments.getDeudoresMora(conjunto, { plantillas: body?.plantillas });
+    if (Array.isArray(body?.usuarios)) {
+      const elegidos = new Set(body.usuarios.map((u) => String(u).toLowerCase()));
+      deudores = deudores.filter((d) => elegidos.has(String(d.username).toLowerCase()));
+    }
+    return this.notifications.notifyMensajes(
+      { conjunto, destinatarios: deudores.map((d) => ({ nombre: d.name, telefono: d.phone, texto: d.mensaje })) },
+      String(req.user?.sub || ''),
+    );
+  }
+
+  /**
    * Envía el recibo (imagen del comprobante) a un propietario por WhatsApp.
    * Se espera el resultado para poder informar al administrador si el envío
    * falló o si el propietario no tiene teléfono.
