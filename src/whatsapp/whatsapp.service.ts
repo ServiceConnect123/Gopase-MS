@@ -4,6 +4,7 @@ import {
   OnModuleInit,
   OnModuleDestroy,
 } from '@nestjs/common';
+import * as Baileys from '@whiskeysockets/baileys';
 import makeWASocket, {
   DisconnectReason,
   WASocket,
@@ -27,6 +28,7 @@ import {
 } from './firebase-auth-state';
 import { Entrega, SentMessageStore } from './sent-message.store';
 import { SessionLock } from './session-lock';
+import { resolverWaVersion, WaVersion } from './wa-version';
 import {
   FotosRecientes,
   MensajeConImagen,
@@ -665,7 +667,11 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
+    const waVersion = await this.versionWhatsapp();
     session.sock = makeWASocket({
+      // Versión vigente de WhatsApp Web (ver wa-version.ts): con la que trae el
+      // paquete, WhatsApp cierra la conexión con code=405.
+      ...(waVersion ? { version: waVersion } : {}),
       auth: state,
       logger: pino({ level: 'silent' }),
       printQRInTerminal: false,
@@ -1150,6 +1156,28 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     } catch (e: any) {
       return { ok: false, message: `No se pudo unir al grupo: ${e?.message || 'enlace inválido o expirado'}.` };
     }
+  }
+
+  /** Versión de WhatsApp Web vigente (caché de 6 h; si falla la consulta, la última conocida). */
+  private waVersionCache: { version: WaVersion; at: number } | null = null;
+  private async versionWhatsapp(): Promise<WaVersion | undefined> {
+    const ahora = Date.now();
+    if (this.waVersionCache && ahora - this.waVersionCache.at < 6 * 3600_000) return this.waVersionCache.version;
+    const b: any = Baileys;
+    const buscadores = [b.fetchLatestWaWebVersion, b.fetchLatestBaileysVersion]
+      .filter((f) => typeof f === 'function')
+      .map((f) => () => f({}));
+    const r = await resolverWaVersion({ env: process.env.WHATSAPP_WEB_VERSION, buscadores }).catch(() => null);
+    if (r) {
+      if (!this.waVersionCache || this.waVersionCache.version.join('.') !== r.version.join('.')) {
+        this.logger.log(`Versión de WhatsApp Web: ${r.version.join('.')} (${r.origen}).`);
+      }
+      this.waVersionCache = { version: r.version, at: ahora };
+      return r.version;
+    }
+    if (this.waVersionCache) return this.waVersionCache.version;
+    this.logger.warn('No se pudo obtener la versión vigente de WhatsApp Web: se usa la del paquete.');
+    return undefined;
   }
 
   /** Responde a un JID (chat privado del remitente) desde la sesión del conjunto. */
