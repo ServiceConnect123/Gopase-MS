@@ -257,7 +257,10 @@ export class AgenteService implements OnModuleInit {
       const porConfirmar = pagos.filter(
         (p) => n(p?.estado) === 'pendiente' && (p?.conjunto ? n(p.conjunto) === n(conjunto) : delConjunto.has(n(p?.usuario))),
       ).length;
-      c.admin = { pagosPorConfirmar: porConfirmar, deudores: deudores.length, carteraTotal: deudores.reduce((s: number, d: any) => s + (Number(d.total) || 0), 0) };
+      // Tipo explícito: en TS 5 `reduce` sobre la unión (Deudor[] | any[]) pierde la sobrecarga genérica.
+      const lista: Array<{ total?: unknown }> = deudores;
+      const cartera = lista.reduce((s: number, d) => s + (Number(d.total) || 0), 0);
+      c.admin = { pagosPorConfirmar: porConfirmar, deudores: lista.length, carteraTotal: cartera };
     }
     return c;
   }
