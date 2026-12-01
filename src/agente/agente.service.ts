@@ -1,0 +1,264 @@
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { FirebaseService } from '../firebase/firebase.service';
+import { PaymentsService } from '../payments/payments.service';
+import { PropertiesService } from '../properties/properties.service';
+import { MensajeAgente, WhatsappService } from '../whatsapp/whatsapp.service';
+import { generarConIA, hoyColombia, parsearJsonIA } from '../ai/gemini';
+import { listaMetodos, metodosPublicos } from '../cuota/cuota.rules';
+import {
+  ContextoAgente,
+  LimitadorMensajes,
+  MAX_HISTORIAL,
+  PAUSA_HUMANO_MS,
+  RESPUESTA_COMPROBANTE,
+  RESPUESTA_ESCALADO,
+  RESPUESTA_LIMITE,
+  RESPUESTA_SIN_IA,
+  Turno,
+  leerRespuestaAgente,
+  pideHumano,
+  promptAgente,
+  textoContexto,
+  textoEscalamiento,
+  ult10,
+  ultimosPagos,
+  usuarioPorTelefono,
+} from './agente.rules';
+
+const RAIZ = 'agente';
+/** Espera para juntar varios mensajes seguidos del mismo chat en una sola respuesta. */
+const AGRUPAR_MS = 4000;
+
+/**
+ * Agente de atención al cliente en el WhatsApp GLOBAL de GoPase (ver
+ * agente.rules.ts). Se desactiva con AGENTE_GOPASE=off. La IA usa
+ * GOPASE_GEMINI_KEY si existe; si no, la clave de Gemini del conjunto del usuario.
+ */
+@Injectable()
+export class AgenteService implements OnModuleInit {
+  private readonly logger = new Logger(AgenteService.name);
+  private readonly limitador = new LimitadorMensajes(20, 60 * 60 * 1000);
+  private readonly pendientes = new Map<string, { textos: string[]; imagen: boolean; m: MensajeAgente; timer: ReturnType<typeof setTimeout> }>();
+
+  constructor(
+    private readonly firebase: FirebaseService,
+    private readonly payments: PaymentsService,
+    private readonly properties: PropertiesService,
+    private readonly whatsapp: WhatsappService,
+  ) {}
+
+  onModuleInit() {
+    if (String(process.env.AGENTE_GOPASE || '').toLowerCase() === 'off') {
+      this.logger.log('Agente de GoPase desactivado (AGENTE_GOPASE=off).');
+      return;
+    }
+    this.whatsapp.alRecibirAgente((m) => this.recibir(m));
+  }
+
+  private chatKey(jid: string) {
+    return String(jid || '').replace(/[.#$/\[\]]/g, '_');
+  }
+
+  /** Junta los mensajes seguidos del mismo chat y los atiende juntos. */
+  private async recibir(m: MensajeAgente): Promise<void> {
+    const k = m.chatJid;
+    const p = this.pendientes.get(k);
+    if (p) clearTimeout(p.timer);
+    const acum = p || { textos: [] as string[], imagen: false, m, timer: null as any };
+    if (m.texto) acum.textos.push(m.texto);
+    acum.imagen = acum.imagen || m.tieneImagen;
+    acum.m = { ...m, telefono: m.telefono || acum.m.telefono };
+    acum.timer = setTimeout(() => {
+      this.pendientes.delete(k);
+      this.atender({ ...acum.m, texto: acum.textos.join('\n'), tieneImagen: acum.imagen }).catch((e) =>
+        this.logger.warn(`[agente] Error atendiendo: ${e?.message}`),
+      );
+    }, AGRUPAR_MS);
+    this.pendientes.set(k, acum);
+  }
+
+  async atender(m: MensajeAgente): Promise<void> {
+    if (!this.firebase.isEnabled()) return;
+    const usuarios = await this.firebase.liveValues<any>('mirror/usuarios');
+    const usuario = usuarioPorTelefono(usuarios, m.telefono);
+    // Números desconocidos no se atienden. El superadmin es quien responde: tampoco.
+    if (!usuario || usuario._rol === 'superadmin') return;
+    if (await this.esSuperAdmin(m.telefono, usuarios)) return;
+
+    const ck = this.chatKey(m.chatJid);
+    const db = this.firebase.db();
+    const pausa = Number((await db.ref(`${RAIZ}/pausas/${ck}`).get()).val() || 0);
+    const texto = String(m.texto || '').trim();
+    if (pausa > Date.now()) {
+      if (texto) await this.guardarTurnos(ck, [{ r: 'u', t: texto, ts: Date.now() }]);
+      return;
+    }
+
+    const lim = this.limitador.registrar(ck);
+    if (lim === 'silencio') return;
+    if (lim === 'aviso') {
+      await this.whatsapp.responderGlobal(m.chatJid, RESPUESTA_LIMITE);
+      return;
+    }
+
+    const conjunto = String(usuario.conjunto || '');
+    const nombre = String(usuario.nombre || m.nombre || '').trim();
+
+    // Comprobantes: no se registran por este número.
+    if (m.tieneImagen && !texto) {
+      await this.whatsapp.responderGlobal(m.chatJid, RESPUESTA_COMPROBANTE(conjunto));
+      return;
+    }
+
+    if (pideHumano(texto)) {
+      await this.escalar(m, usuario, texto, 'Pidió hablar con un asesor');
+      return;
+    }
+
+    const contexto = await this.contexto(usuario).catch((e) => {
+      this.logger.warn(`[agente] Contexto incompleto: ${e?.message}`);
+      return { nombre, rol: usuario._rol, conjunto } as ContextoAgente;
+    });
+    const historial = await this.historial(ck);
+    const apiKey = String(process.env.GOPASE_GEMINI_KEY || '').trim() || (await this.claveConjunto(conjunto));
+    if (!apiKey) {
+      await this.escalar(m, usuario, texto, 'Sin IA configurada', RESPUESTA_SIN_IA);
+      return;
+    }
+
+    const prompt = promptAgente({
+      contexto: textoContexto(contexto) + (m.tieneImagen ? '\n(El usuario adjuntó una imagen, posiblemente un comprobante.)' : ''),
+      historial,
+      mensaje: texto,
+      hoy: hoyColombia(),
+    });
+    const r = await generarConIA({ apiKey, parts: [{ text: prompt }], json: true, temperature: 0.3, timeoutMs: 15000, deadlineMs: 25000 });
+    const out = r.ok ? leerRespuestaAgente(parsearJsonIA(r.text || '')) : null;
+    if (!out) {
+      await this.escalar(m, usuario, texto, `IA no disponible (${r.motivo || 'respuesta'})`, RESPUESTA_SIN_IA);
+      return;
+    }
+    await this.whatsapp.responderGlobal(m.chatJid, out.respuesta);
+    await this.guardarTurnos(ck, [
+      { r: 'u', t: texto, ts: Date.now() },
+      { r: 'a', t: out.respuesta, ts: Date.now() },
+    ]);
+    if (out.escalar) await this.escalar(m, usuario, texto, out.motivo || 'El agente no pudo resolverlo', null);
+  }
+
+  /** Pasa el caso al superadministrador y pausa el agente en ese chat. */
+  private async escalar(m: MensajeAgente, usuario: any, texto: string, motivo: string, respuesta: string | null = RESPUESTA_ESCALADO) {
+    const ck = this.chatKey(m.chatJid);
+    if (respuesta) {
+      await this.whatsapp.responderGlobal(m.chatJid, respuesta);
+      await this.guardarTurnos(ck, [
+        { r: 'u', t: texto || '(imagen)', ts: Date.now() },
+        { r: 'a', t: respuesta, ts: Date.now() },
+      ]);
+    } else {
+      await this.whatsapp.responderGlobal(m.chatJid, RESPUESTA_ESCALADO);
+    }
+    await this.pausar(m.chatJid);
+    const aviso = textoEscalamiento({
+      nombre: String(usuario?.nombre || m.nombre || ''),
+      rol: String(usuario?._rol || ''),
+      conjunto: String(usuario?.conjunto || ''),
+      unidad: String(usuario?.parcela || ''),
+      telefono: m.telefono,
+      mensaje: texto,
+      motivo,
+    });
+    const destinos = await this.telefonosSuperAdmin();
+    if (!destinos.length) this.logger.warn('[agente] No hay teléfono de superadmin (SUPERADMIN_PHONE o usuario superAdmin) para escalar.');
+    for (const tel of destinos) await this.whatsapp.sendMessage(tel, aviso).catch(() => false);
+    await this.firebase
+      .db()
+      .ref(`${RAIZ}/casos`)
+      .push({ ts: new Date().toISOString(), chat: m.chatJid, usuario: String(usuario?.usuario || ''), conjunto: String(usuario?.conjunto || ''), motivo, mensaje: String(texto || '').slice(0, 500) })
+      .catch(() => undefined);
+  }
+
+  private async pausar(jid: string): Promise<void> {
+    if (!this.firebase.isEnabled()) return;
+    await this.firebase.db().ref(`${RAIZ}/pausas/${this.chatKey(jid)}`).set(Date.now() + PAUSA_HUMANO_MS);
+  }
+
+  private async historial(ck: string): Promise<Turno[]> {
+    const v = (await this.firebase.db().ref(`${RAIZ}/chats/${ck}`).get()).val();
+    return Array.isArray(v) ? v : v && typeof v === 'object' ? (Object.values(v) as Turno[]) : [];
+  }
+
+  private async guardarTurnos(ck: string, nuevos: Turno[]): Promise<void> {
+    const ref = this.firebase.db().ref(`${RAIZ}/chats/${ck}`);
+    await ref
+      .transaction((v: any) => {
+        const prev: Turno[] = Array.isArray(v) ? v : v && typeof v === 'object' ? Object.values(v) : [];
+        return [...prev, ...nuevos.map((t) => ({ ...t, t: String(t.t).slice(0, 1000) }))].slice(-MAX_HISTORIAL);
+      })
+      .catch(() => undefined);
+  }
+
+  private async claveConjunto(conjunto: string): Promise<string> {
+    if (!conjunto) return '';
+    const s = await this.properties.getSecretsByConjunto(conjunto).catch(() => null);
+    return String(s?.geminiKey || '').trim();
+  }
+
+  /** Teléfonos del superadmin: SUPERADMIN_PHONE y usuarios con rol superAdmin. */
+  private async telefonosSuperAdmin(usuarios?: any[]): Promise<string[]> {
+    const env = String(process.env.SUPERADMIN_PHONE || '').split(',').map(ult10).filter((t) => t.length === 10);
+    const lista = usuarios || (await this.firebase.liveValues<any>('mirror/usuarios'));
+    const deUsuarios = lista
+      .filter((u) => String(u?.rol || '').toLowerCase().replace(/[\s_-]/g, '') === 'superadmin')
+      .map((u) => ult10(u?.phone))
+      .filter((t) => t.length === 10);
+    return [...new Set([...env, ...deUsuarios])];
+  }
+
+  private async esSuperAdmin(telefono: string, usuarios: any[]): Promise<boolean> {
+    const t = ult10(telefono);
+    return !!t && (await this.telefonosSuperAdmin(usuarios)).includes(t);
+  }
+
+  /** Datos reales de quien escribe (solo los suyos). */
+  private async contexto(u: any): Promise<ContextoAgente> {
+    const conjunto = String(u.conjunto || '');
+    const n = (x: unknown) => String(x ?? '').trim().toLowerCase();
+    const c: ContextoAgente = { nombre: String(u.nombre || ''), rol: u._rol, conjunto, unidad: String(u.parcela || '') || undefined };
+    const conjuntos = await this.firebase.liveValues<any>('mirror/conjuntos').catch(() => [] as any[]);
+    const conj = conjuntos.find((x) => n(x?.nombre) === n(conjunto) || n(x?.id) === n(conjunto));
+
+    if (u._rol === 'propietario' || u._rol === 'inquilino') {
+      // La deuda y los pagos son de la unidad: para el inquilino, los de su propietario.
+      const titular = u._rol === 'inquilino' && u.inquilino?.propietario ? String(u.inquilino.propietario) : String(u.usuario || '');
+      const deudores = await this.payments.getDeudoresMora(conjunto).catch(() => null);
+      if (deudores) {
+        const d = deudores.find((x) => n(x.username) === n(titular));
+        c.deuda = d ? { meses: d.meses.map((mm) => `${mm.mes} ${mm.anio}`), total: d.total } : { meses: [], total: 0 };
+      }
+      const pagos = await this.firebase.liveValues<any>('mirror/pagos').catch(() => [] as any[]);
+      c.pagos = ultimosPagos(pagos, titular, 3);
+      if (conj) {
+        c.metodos = metodosPublicos(listaMetodos(conj)).map((mm: any) =>
+          mm.tipo === 'breb'
+            ? `Llave Bre-B ${mm.tipoLlave ? `(${mm.tipoLlave}) ` : ''}${mm.llave}`
+            : `${mm.bancoNombre || mm.banco || 'Banco'} ${mm.tipoCuenta || ''} ${mm.numero || ''}`.replace(/\s+/g, ' ').trim(),
+        );
+      }
+    }
+    if (u._rol === 'admin') {
+      const [pagos, deudores] = await Promise.all([
+        this.firebase.liveValues<any>('mirror/pagos').catch(() => [] as any[]),
+        this.payments.getDeudoresMora(conjunto).catch(() => [] as any[]),
+      ]);
+      const delConjunto = new Set(
+        (await this.firebase.liveValues<any>('mirror/usuarios')).filter((x) => n(x?.conjunto) === n(conjunto)).map((x) => n(x?.usuario)),
+      );
+      const porConfirmar = pagos.filter(
+        (p) => n(p?.estado) === 'pendiente' && (p?.conjunto ? n(p.conjunto) === n(conjunto) : delConjunto.has(n(p?.usuario))),
+      ).length;
+      c.admin = { pagosPorConfirmar: porConfirmar, deudores: deudores.length, carteraTotal: deudores.reduce((s: number, d: any) => s + (Number(d.total) || 0), 0) };
+    }
+    return c;
+  }
+}

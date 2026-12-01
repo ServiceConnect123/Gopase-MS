@@ -1,0 +1,103 @@
+// Agente de atención de GoPase (WhatsApp global): reglas puras.
+// Ejecutar: npm run test:wsp
+const test = require('node:test');
+const assert = require('node:assert');
+const path = require('path');
+const dist = process.env.TEST_DIST || path.join(__dirname, '../dist');
+const R = require(path.join(dist, 'agente/agente.rules.js'));
+
+const usuarios = [
+  { usuario: 'ana', nombre: 'Ana', rol: 'propietario', conjunto: 'Villa', phone: '3001112233' },
+  { usuario: 'ana_admin', nombre: 'Ana', rol: 'admin', conjunto: 'Villa', phone: '+57 300 111 2233' },
+  { usuario: 'luis', nombre: 'Luis', rol: 'inquilino', conjunto: 'Villa', phone: '3005556677', inquilino: { propietario: 'ana' } },
+  { usuario: 'vig', nombre: 'Portero', rol: 'vigilante', conjunto: 'Villa', phone: '3009998877' },
+  { usuario: 'borrado', nombre: 'X', rol: 'propietario', conjunto: 'Villa', phone: '3004443322', eliminado: true },
+];
+
+test('número desconocido o sin rol atendible: no se atiende', () => {
+  assert.strictEqual(R.usuarioPorTelefono(usuarios, '573001234567'), null);
+  assert.strictEqual(R.usuarioPorTelefono(usuarios, '3009998877'), null); // vigilante
+  assert.strictEqual(R.usuarioPorTelefono(usuarios, '3004443322'), null); // eliminado
+  assert.strictEqual(R.usuarioPorTelefono(usuarios, '123'), null);
+});
+
+test('identifica por los últimos 10 dígitos y prefiere admin sobre propietario', () => {
+  const u = R.usuarioPorTelefono(usuarios, '573001112233');
+  assert.strictEqual(u.usuario, 'ana_admin');
+  assert.strictEqual(u._rol, 'admin');
+  assert.strictEqual(R.usuarioPorTelefono(usuarios, '3005556677')._rol, 'inquilino');
+});
+
+test('pideHumano detecta cuando quieren una persona', () => {
+  for (const t of ['quiero hablar con un asesor', 'Necesito una PERSONA', 'me pueden llamar?', 'hablar con alguien por favor', 'atención humana']) {
+    assert.ok(R.pideHumano(t), t);
+  }
+  for (const t of ['cuánto debo', 'cómo pago la administración', 'gracias']) assert.ok(!R.pideHumano(t), t);
+});
+
+test('estadoPago en palabras', () => {
+  assert.strictEqual(R.estadoPago('Confirmado'), 'confirmado');
+  assert.match(R.estadoPago('Pendiente'), /por confirmar/);
+  assert.strictEqual(R.estadoPago('rechazado'), 'rechazado');
+});
+
+test('ultimosPagos: solo los del usuario, más recientes primero', () => {
+  const pagos = [
+    { usuario: 'ana', concepto: 'Ene', fecha: '2026-01-05' },
+    { usuario: 'otro', concepto: 'X', fecha: '2026-12-01' },
+    { usuario: 'ANA', concepto: 'Mar', fecha: '2026-03-05' },
+    { usuario: 'ana', concepto: 'Feb', fecha: '2026-02-05' },
+  ];
+  assert.deepStrictEqual(R.ultimosPagos(pagos, 'ana', 2).map((p) => p.concepto), ['Mar', 'Feb']);
+});
+
+test('textoContexto: deuda, pagos y cuentas del residente; resumen del admin', () => {
+  const t = R.textoContexto({
+    nombre: 'Ana', rol: 'propietario', conjunto: 'Villa', unidad: '16B',
+    deuda: { meses: ['Octubre 2026', 'Noviembre 2026'], total: 300000 },
+    pagos: [{ concepto: 'Septiembre', valor: 150000, fecha: '2026-09-03', estado: 'Pendiente' }],
+    metodos: ['Llave Bre-B @villa'],
+  });
+  assert.match(t, /Octubre 2026, Noviembre 2026/);
+  assert.match(t, /\$300\.000/);
+  assert.match(t, /por confirmar/);
+  assert.match(t, /Llave Bre-B @villa/);
+  const a = R.textoContexto({ nombre: 'Admin', rol: 'admin', conjunto: 'Villa', admin: { pagosPorConfirmar: 4, deudores: 7, carteraTotal: 1050000 } });
+  assert.match(a, /Pagos por confirmar en su conjunto: 4/);
+  assert.doesNotMatch(a, /Meses en mora/);
+  assert.match(R.textoContexto({ nombre: 'Ana', rol: 'propietario', conjunto: 'Villa', deuda: { meses: [], total: 0 } }), /al día/);
+});
+
+test('promptAgente incluye guía, datos, historial y pide JSON', () => {
+  const p = R.promptAgente({ contexto: 'Nombre: Ana', historial: [{ r: 'u', t: 'hola', ts: 1 }, { r: 'a', t: '¡Hola Ana!', ts: 2 }], mensaje: '¿cuánto debo?', hoy: '1 de diciembre de 2026' });
+  assert.match(p, /GoPase es la app/);
+  assert.match(p, /Nombre: Ana/);
+  assert.match(p, /Usuario: hola\nAgente: ¡Hola Ana!/);
+  assert.match(p, /¿cuánto debo\?/);
+  assert.match(p, /"escalar"/);
+});
+
+test('leerRespuestaAgente valida la salida de la IA', () => {
+  assert.deepStrictEqual(R.leerRespuestaAgente({ respuesta: ' Hola ', escalar: true, motivo: 'x' }), { respuesta: 'Hola', escalar: true, motivo: 'x' });
+  assert.strictEqual(R.leerRespuestaAgente({ respuesta: '' }), null);
+  assert.strictEqual(R.leerRespuestaAgente(null), null);
+  assert.strictEqual(R.leerRespuestaAgente({ respuesta: 'ok', escalar: 'true' }).escalar, false);
+});
+
+test('textoEscalamiento lleva quién, conjunto, teléfono y mensaje', () => {
+  const t = R.textoEscalamiento({ nombre: 'Ana', rol: 'propietario', conjunto: 'Villa', unidad: '16B', telefono: '573001112233', mensaje: 'no me deja entrar', motivo: 'Pidió asesor' });
+  assert.match(t, /Ana · propietario · Villa · 16B/);
+  assert.match(t, /\+57 3001112233/);
+  assert.match(t, /no me deja entrar/);
+  assert.match(t, /Pidió asesor/);
+});
+
+test('LimitadorMensajes: avisa una vez al pasar el límite y luego silencio', () => {
+  const l = new R.LimitadorMensajes(2, 1000);
+  assert.strictEqual(l.registrar('a', 0), 'ok');
+  assert.strictEqual(l.registrar('a', 10), 'ok');
+  assert.strictEqual(l.registrar('a', 20), 'aviso');
+  assert.strictEqual(l.registrar('a', 30), 'silencio');
+  assert.strictEqual(l.registrar('a', 2000), 'ok'); // ventana vencida
+  assert.strictEqual(l.registrar('b', 30), 'ok');
+});

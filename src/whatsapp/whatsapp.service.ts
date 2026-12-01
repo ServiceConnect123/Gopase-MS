@@ -183,6 +183,17 @@ export interface MensajeEntrante {
 }
 
 /** Mensaje sin #pago que parece un pago (foto o texto): solo metadatos, nada descargado. */
+/** Mensaje privado al número GLOBAL de GoPase (lo atiende el agente). */
+export interface MensajeAgente {
+  chatJid: string;
+  /** Teléfono del remitente (dígitos), si WhatsApp lo expone. */
+  telefono: string;
+  texto: string;
+  tieneImagen: boolean;
+  /** Nombre de perfil de WhatsApp (pushName). */
+  nombre: string;
+}
+
 export interface MensajeSinPago {
   conjunto: string;
   esGrupo: boolean;
@@ -217,6 +228,9 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
   private readonly lectura = new Map<string, { conjunto: string; grupos: Set<string>; chats: boolean }>();
   private manejadorEntrantes: ((m: MensajeEntrante) => Promise<void>) | null = null;
   private manejadorSinPago: ((m: MensajeSinPago) => Promise<void>) | null = null;
+  /** Agente de GoPase: mensajes privados al número global. */
+  private manejadorAgente: ((m: MensajeAgente) => Promise<void>) | null = null;
+
   /** Fotos sin #pago recientes (solo referencia, en memoria, 5 min) por si el #pago llega aparte. */
   private readonly fotosRecientes = new FotosRecientes(Math.max(60_000, Number(process.env.WSP_FOTO_VENTANA_MS) || 5 * 60_000));
   private readonly contadorLectura = new Map<string, { inicio: number; n: number }>();
@@ -712,6 +726,12 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     // tras un reinicio de Render.
     session.sock.ev.on('messages.upsert', ({ messages }) => {
       for (const msg of messages) {
+        // Número GLOBAL de GoPase: chats privados -> agente de atención.
+        if (session.key === WhatsappService.DEFAULT_KEY && this.esChatPrivado(msg.key?.remoteJid)) {
+          if (!msg.key?.fromMe && msg.message && this.manejadorAgente) {
+            this.entregarAgente(msg).catch((e) => this.logger.warn(`[agente] Mensaje no procesado: ${e?.message}`));
+          }
+        }
         // Solo los mensajes PROPIOS: getMessage() los pide para reenviar la
         // copia al teléfono principal. Guardar los entrantes solo llenaba RAM.
         if (msg.key?.fromMe && msg.key?.id && msg.message) {
@@ -940,6 +960,37 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     this.manejadorEntrantes = fn;
   }
 
+  // ------------------------------------------------------------------
+  // Agente de GoPase (número global)
+  // ------------------------------------------------------------------
+
+  /** Registra quién atiende los mensajes privados al número global. */
+  alRecibirAgente(fn: (m: MensajeAgente) => Promise<void>): void {
+    this.manejadorAgente = fn;
+  }
+
+  /** Responde en un chat privado desde el número global de GoPase. */
+  async responderGlobal(jid: string, texto: string): Promise<boolean> {
+    return this.responder('', jid, texto);
+  }
+
+  private esChatPrivado(jid: unknown): boolean {
+    const j = String(jid || '');
+    return /@(s\.whatsapp\.net|lid)$/.test(j) && !isJidGroup(j);
+  }
+
+  private async entregarAgente(msg: any): Promise<void> {
+    const chatJid = String(msg.key?.remoteJid || '');
+    const m = desenvolver(msg.message);
+    if (!m || !chatJid) return;
+    const texto = textoDe(m);
+    const tieneImagen = !!imagenDe(m);
+    if (!texto && !tieneImagen) return;
+    const pn = String((msg.key as any)?.senderPn || (msg.key as any)?.participantPn || '');
+    const telefono = (/@s\.whatsapp\.net$/.test(chatJid) ? chatJid : pn).split('@')[0].split(':')[0].replace(/\D/g, '');
+    await this.manejadorAgente!({ chatJid, telefono, texto: texto || '', tieneImagen, nombre: String(msg.pushName || '') });
+  }
+
   /** Mensajes sin #pago que parecen un pago (para la inducción del formato). */
   alRecibirSinPago(fn: (m: MensajeSinPago) => Promise<void>): void {
     this.manejadorSinPago = fn;
@@ -966,13 +1017,15 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
    */
   private decisionLectura(session: WhatsappSession, node: any): 'leer' | 'encolar' | 'ignorar' {
     const cfg = this.lectura.get(session.key);
-    if (!cfg) return 'ignorar';
+    // Número global con el agente de GoPase activo: se leen sus chats privados.
+    const agente = session.key === WhatsappService.DEFAULT_KEY && !!this.manejadorAgente;
+    if (!cfg && !agente) return 'ignorar';
     const a = node?.attrs || {};
     const from = String(a.from || '');
     if (!from || a.category === 'peer' || a.recipient) return 'ignorar';
     let permitido = false;
-    if (isJidGroup(from)) permitido = cfg.grupos.has(from);
-    else if (/@(s\.whatsapp\.net|lid)$/.test(from)) permitido = cfg.chats;
+    if (isJidGroup(from)) permitido = !!cfg?.grupos.has(from);
+    else if (/@(s\.whatsapp\.net|lid)$/.test(from)) permitido = agente || !!cfg?.chats;
     if (!permitido) return 'ignorar';
     if (this.colasLectura.get(session.key)?.nodos.length) return 'encolar'; // respeta el orden
     const ahora = Date.now();
