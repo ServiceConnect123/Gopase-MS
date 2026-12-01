@@ -67,7 +67,7 @@ export class TenantsController {
         nombre: { type: 'string' },
         documentType: { type: 'string' },
         documentNumber: { type: 'string' },
-        phone: { type: 'string' },
+        phone: { type: 'string', description: 'Obligatorio si enviarAcceso es true (el acceso llega por WhatsApp)' },
         email: { type: 'string' },
         placa1: { type: 'string' },
         placa2: { type: 'string' },
@@ -77,7 +77,7 @@ export class TenantsController {
         puedeReservar: { type: 'boolean' },
         enviarAcceso: { type: 'boolean', default: true },
       },
-      required: ['nombre', 'phone', 'inicio'],
+      required: ['nombre', 'inicio'],
     },
   })
   @Post()

@@ -14,11 +14,17 @@ import {
 } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
 import { assertConjuntoPermitido, esSuperAdmin, WspAccessGuard, WspRoles } from '../auth/wsp-access.guard';
+import { esPersonal } from '../auth/user-admin.rules';
 import { generateReceiptPng } from '../notifications/receipt-image.generator';
 import { PagadoPor, pagadoPorInquilino, puedePagarPorCuenta } from '../tenants/tenant-rules';
 import { ApiBody, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { PaymentsService } from './payments.service';
 import { PaymentsImportService } from './payments-import.service';
+import {
+  alcanceDePagos,
+  assertPuedeAdministrarPago,
+  assertPuedeVerCuenta,
+} from './payments-access';
 
 /**
  * Lecturas de la pantalla de Pagos (data ya calculada). El frontend solo pinta.
@@ -133,13 +139,15 @@ export class PaymentsController {
   @ApiQuery({ name: 'mode', required: false, enum: ['create', 'edit'] })
   @Get('import-template')
   async importTemplate(
+    @Req() req: any,
     @Query('conjunto') conjunto?: string,
     @Query('superAdmin') superAdmin?: string,
     @Query('mode') mode?: 'create' | 'edit',
   ) {
+    const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, { soloPersonal: true });
     const buffer = await this.paymentsImport.generateTemplate({
-      conjunto: conjunto || '',
-      isSuperAdmin: superAdmin === 'true',
+      conjunto: alcance.conjunto,
+      isSuperAdmin: alcance.isSuperAdmin,
       mode: mode === 'create' ? 'create' : 'edit',
     });
     return {
@@ -170,12 +178,19 @@ export class PaymentsController {
   })
   @Post('import')
   async importFile(
+    @Req() req: any,
     @Body()
     body: { conjunto?: string; superAdmin?: boolean; fileBase64: string; dryRun?: boolean },
   ) {
+    const alcance = await alcanceDePagos(
+      req,
+      this.firebase,
+      { conjunto: body?.conjunto, superAdmin: body?.superAdmin },
+      { soloPersonal: true },
+    );
     const summary = await this.paymentsImport.processImport({
-      conjunto: body.conjunto || '',
-      isSuperAdmin: body.superAdmin === true,
+      conjunto: alcance.conjunto,
+      isSuperAdmin: alcance.isSuperAdmin,
       fileBase64: body.fileBase64 || '',
       dryRun: body.dryRun !== false, // por defecto dry-run (seguro)
     });
@@ -188,14 +203,16 @@ export class PaymentsController {
   @ApiQuery({ name: 'superAdmin', required: false, type: Boolean })
   @Get('admin-list')
   async adminList(
+    @Req() req: any,
     @Query('conjunto') conjunto?: string,
     @Query('year') year?: string,
     @Query('superAdmin') superAdmin?: string,
   ) {
+    const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, { sinResidentes: true });
     const data = await this.payments.getAdminList(
-      conjunto || '',
+      alcance.conjunto,
       year ? parseInt(year, 10) : new Date().getFullYear(),
-      superAdmin === 'true',
+      alcance.isSuperAdmin,
     );
     return { success: true, data };
   }
@@ -204,7 +221,8 @@ export class PaymentsController {
   @ApiQuery({ name: 'username', required: true })
   @ApiQuery({ name: 'year', required: false, type: Number })
   @Get('user-months')
-  async userMonths(@Query('username') username: string, @Query('year') year?: string) {
+  async userMonths(@Req() req: any, @Query('username') username: string, @Query('year') year?: string) {
+    await assertPuedeVerCuenta(req, this.firebase, username);
     const data = await this.payments.getUserMonths(
       username || '',
       year ? parseInt(year, 10) : new Date().getFullYear(),
@@ -218,14 +236,16 @@ export class PaymentsController {
   @ApiQuery({ name: 'superAdmin', required: false, type: Boolean })
   @Get('list')
   async list(
+    @Req() req: any,
     @Query('conjunto') conjunto?: string,
     @Query('year') year?: string,
     @Query('superAdmin') superAdmin?: string,
   ) {
+    const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, { sinResidentes: true });
     const data = await this.payments.getPaymentsList(
-      conjunto || '',
+      alcance.conjunto,
       year ? parseInt(year, 10) : new Date().getFullYear(),
-      superAdmin === 'true',
+      alcance.isSuperAdmin,
     );
     return { success: true, data };
   }
@@ -234,7 +254,8 @@ export class PaymentsController {
   @ApiQuery({ name: 'username', required: true })
   @ApiQuery({ name: 'year', required: false, type: Number })
   @Get('owner')
-  async owner(@Query('username') username: string, @Query('year') year?: string) {
+  async owner(@Req() req: any, @Query('username') username: string, @Query('year') year?: string) {
+    await assertPuedeVerCuenta(req, this.firebase, username);
     const data = await this.payments.getOwnerPayments(
       username || '',
       year ? parseInt(year, 10) : new Date().getFullYear(),
@@ -246,7 +267,8 @@ export class PaymentsController {
   @ApiQuery({ name: 'username', required: true })
   @ApiQuery({ name: 'year', required: false, type: Number })
   @Get('owner-stats')
-  async ownerStats(@Query('username') username: string, @Query('year') year?: string) {
+  async ownerStats(@Req() req: any, @Query('username') username: string, @Query('year') year?: string) {
+    await assertPuedeVerCuenta(req, this.firebase, username);
     const data = await this.payments.getOwnerStats(
       username || '',
       year ? parseInt(year, 10) : new Date().getFullYear(),
@@ -258,7 +280,8 @@ export class PaymentsController {
   @ApiQuery({ name: 'username', required: true })
   @ApiQuery({ name: 'year', required: false, type: Number })
   @Get('owner-fund-breakdown')
-  async ownerFundBreakdown(@Query('username') username: string, @Query('year') year?: string) {
+  async ownerFundBreakdown(@Req() req: any, @Query('username') username: string, @Query('year') year?: string) {
+    await assertPuedeVerCuenta(req, this.firebase, username);
     const data = await this.payments.getOwnerFundBreakdown(
       username || '',
       year ? parseInt(year, 10) : new Date().getFullYear(),
@@ -273,10 +296,12 @@ export class PaymentsController {
   @ApiQuery({ name: 'superAdmin', required: false, type: Boolean })
   @Get('al-dia-report')
   async alDiaReport(
+    @Req() req: any,
     @Query('conjunto') conjunto?: string,
     @Query('superAdmin') superAdmin?: string,
   ) {
-    const data = await this.payments.getAlDiaReport(conjunto || '', superAdmin === 'true');
+    const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, { soloPersonal: true });
+    const data = await this.payments.getAlDiaReport(alcance.conjunto, alcance.isSuperAdmin);
     return { success: true, data };
   }
 
@@ -287,13 +312,15 @@ export class PaymentsController {
   @ApiQuery({ name: 'onlyWithPhone', required: false, type: Boolean })
   @Get('debtors')
   async debtors(
+    @Req() req: any,
     @Query('month') month: string,
     @Query('conjunto') conjunto?: string,
     @Query('year') year?: string,
     @Query('onlyWithPhone') onlyWithPhone?: string,
   ) {
+    const alcance = await alcanceDePagos(req, this.firebase, { conjunto }, { soloPersonal: true });
     const data = await this.payments.getDebtors(
-      conjunto || '',
+      alcance.conjunto,
       month || '',
       year ? parseInt(year, 10) : new Date().getFullYear(),
       onlyWithPhone !== 'false',
@@ -310,14 +337,16 @@ export class PaymentsController {
   @ApiQuery({ name: 'superAdmin', required: false, type: Boolean })
   @Get('finance-summary')
   async financeSummary(
+    @Req() req: any,
     @Query('conjunto') conjunto?: string,
     @Query('year') year?: string,
     @Query('superAdmin') superAdmin?: string,
   ) {
+    const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, {});
     const data = await this.payments.getFinanceSummary(
-      conjunto || '',
+      alcance.conjunto,
       year ? parseInt(year, 10) : new Date().getFullYear(),
-      superAdmin === 'true',
+      alcance.isSuperAdmin,
     );
     return { success: true, ...data };
   }
@@ -333,7 +362,8 @@ export class PaymentsController {
     },
   })
   @Post('duplicates/validate')
-  async validateDuplicate(@Body() body: { id: string; ok?: boolean }) {
+  async validateDuplicate(@Req() req: any, @Body() body: { id: string; ok?: boolean }) {
+    await assertPuedeAdministrarPago(req, this.firebase, body?.id);
     return this.payments.setDuplicateOk(body.id, body.ok !== false);
   }
 
@@ -343,14 +373,16 @@ export class PaymentsController {
   @ApiQuery({ name: 'superAdmin', required: false, type: Boolean })
   @Get('duplicates')
   async duplicates(
+    @Req() req: any,
     @Query('conjunto') conjunto?: string,
     @Query('year') year?: string,
     @Query('superAdmin') superAdmin?: string,
   ) {
+    const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, { soloPersonal: true });
     const data = await this.payments.getDuplicatePayments(
-      conjunto || '',
+      alcance.conjunto,
       year !== undefined ? parseInt(year, 10) : new Date().getFullYear(),
-      superAdmin === 'true',
+      alcance.isSuperAdmin,
     );
     return { success: true, data };
   }
@@ -395,7 +427,11 @@ export class PaymentsController {
     // Inquilino: solo registra pagos de la unidad de su propietario si este
     // se lo delegó. Siempre quedan Pendientes (el admin los confirma).
     const pagadoPor = await this.pagadoPorDe(req, body?.usuario, (body as any)?.pagadoPor);
-    if (String(req?.user?.rol || '').toLowerCase() === 'inquilino') {
+    // La cuenta destino debe ser propia (propietario), delegada (inquilino) o
+    // del conjunto del personal. Solo la administración registra pagos ya
+    // confirmados: lo que envía un residente queda Pendiente de revisión.
+    await assertPuedeVerCuenta(req, this.firebase, body?.usuario);
+    if (req?.user && !esSuperAdmin(req) && !esPersonal(req.user.rol)) {
       body = { ...body, estado: 'Pendiente' };
     }
     return this.payments.createPayments({
@@ -429,13 +465,17 @@ export class PaymentsController {
     },
   })
   @Put(':id')
-  async update(@Param('id') id: string, @Body() body: Record<string, any>) {
+  async update(@Req() req: any, @Param('id') id: string, @Body() body: Record<string, any>) {
+    await assertPuedeAdministrarPago(req, this.firebase, id);
+    // Si cambia el titular, el nuevo también debe ser del conjunto del admin.
+    if (body?.usuario !== undefined) await assertPuedeVerCuenta(req, this.firebase, String(body.usuario));
     return this.payments.updatePayment(id, body);
   }
 
   @ApiOperation({ summary: 'Eliminar un pago' })
   @Delete(':id')
-  async remove(@Param('id') id: string) {
+  async remove(@Req() req: any, @Param('id') id: string) {
+    await assertPuedeAdministrarPago(req, this.firebase, id);
     return this.payments.deletePayment(id);
   }
 
@@ -454,11 +494,13 @@ export class PaymentsController {
   })
   @Post('review')
   async review(
+    @Req() req: any,
     @Body() body: {
       id: string; estado: 'Confirmado' | 'Rechazado'; valor?: string | number; referencia?: string;
       motivo?: string; tipoRechazo?: string; montoEsperado?: number; completo?: boolean;
     },
   ) {
+    await assertPuedeAdministrarPago(req, this.firebase, body?.id);
     return this.payments.reviewPayment(body);
   }
 

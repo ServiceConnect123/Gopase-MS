@@ -13,6 +13,7 @@
 //      del módulo activity-audit (AUDIT_FIREBASE_DATABASE_URL).
 //    - Los usuarios sin sesión registrada se consideran "nunca ingresaron".
 //    - El admin puede enviarles su usuario + una contraseña temporal por WhatsApp.
+import { randomInt } from 'crypto';
 import { Injectable, Logger, Inject, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -26,6 +27,7 @@ import {
   advertencias, limpiarDatos, normTelefono, requiereAprobacion, solicitudRepetida,
 } from './registro-solicitudes.rules';
 import { LoginCon, loginConPorDefecto, normLoginCon, textoAcceso, validarLoginCon } from './login-acceso.rules';
+import { frontendUrl } from '../common/app-env';
 
 const MIRROR_USERS = 'mirror/usuarios';
 const INVITE_TOKENS_PATH = 'mirror/inviteTokens';
@@ -40,7 +42,6 @@ const INVITE_TOKEN_EXPIRY = '30d';
 export class UsersInviteService {
   private readonly logger = new Logger(UsersInviteService.name);
   private readonly emailDomain: string;
-  private readonly tempPassword: string;
   private readonly frontendUrl: string;
 
   constructor(
@@ -52,9 +53,8 @@ export class UsersInviteService {
     @Optional() @Inject(ACTIVITY_LOGGER) private readonly activity?: ActivityLogger,
   ) {
     this.emailDomain = this.config.get<string>('AUTH_EMAIL_DOMAIN', 'gopase.local');
-    this.tempPassword = this.config.get<string>('AUTH_TEMP_PASSWORD', 'Gopase2025*');
     // URL del frontend para construir el link del QR.
-    this.frontendUrl = this.config.get<string>('FRONTEND_URL', 'https://gopasehome.site').replace(/\/$/, '');
+    this.frontendUrl = frontendUrl(this.config.get<string>('FRONTEND_URL'));
   }
 
   private safeKey(s: string): string {
@@ -168,7 +168,7 @@ export class UsersInviteService {
       success: true,
       usuario: r.usuario,
       acceso: textoAcceso({ ...creado, usuario: r.usuario }),
-      password: this.tempPassword,
+      password: r.claveTemporal,
       conjunto,
       message: 'Tu cuenta fue creada. Ingresa con las credenciales mostradas.',
     };
@@ -181,15 +181,15 @@ export class UsersInviteService {
     accion: string,
     actor?: string,
     loginCon: LoginCon = loginConPorDefecto(datos),
-  ): Promise<{ success: boolean; usuario?: string; message?: string }> {
+  ): Promise<{ success: boolean; usuario?: string; claveTemporal?: string; message?: string }> {
     // Generar username único (igual que onboarding: NFD + sufijo si hace falta).
     const base = this.generarUsuarioBase(datos.nombre);
     if (!base) return { success: false, message: 'El nombre debe contener letras o números.' };
-    const usuario = await this.usuarioDisponible(base, conjunto);
+    const disponible = await this.usuarioDisponible(base, conjunto);
 
     try {
       const result = await this.users.create({
-        usuario,
+        usuario: disponible,
         email: datos.email || '',
         nombre: datos.nombre,
         rol: 'propietario',
@@ -200,9 +200,11 @@ export class UsersInviteService {
         parcela: datos.parcela || '',
         authEmailSintetico: true,
         loginCon,
-        // Sin password → el servicio usará AUTH_TEMP_PASSWORD y marcará mustChangePassword.
-      });
+        // Sin password → el servicio genera una clave temporal aleatoria y marca mustChangePassword.
+      }, { unico: true, conSesion: await this.usuariosConSesion().catch(() => new Set<string>()) });
       if (!result.success) return { success: false, message: result.message };
+      // Puede llevar sufijo si el usuario fue de una cuenta eliminada (OBS-26).
+      const usuario = result.usuario || disponible;
 
       this.activity?.log({
         vista: accion === 'Autoregistro' ? 'Se registró por QR' : 'Aprobó registro por QR',
@@ -210,7 +212,7 @@ export class UsersInviteService {
         conjunto,
         detalle: { accion, recurso: 'Propietario', nombre: datos.nombre, usuario },
       });
-      return { success: true, usuario };
+      return { success: true, usuario, claveTemporal: result.claveTemporal };
     } catch (err: any) {
       this.logger.error(`[invite] crearPropietario: ${err?.message}`);
       return { success: false, message: err?.message || 'No se pudo crear la cuenta.' };
@@ -435,22 +437,7 @@ export class UsersInviteService {
       );
 
       // Leer session_summaries del RTDB de auditoría (proyecto separado).
-      const auditDb = await this.getAuditDb();
-      const loggedSet = new Set<string>();
-      if (auditDb) {
-        const snap = await auditDb.ref('session_summaries').get();
-        if (snap.exists()) {
-          const all = snap.val() as Record<string, any>;
-          for (const key of Object.keys(all)) {
-            const s = all[key];
-            if ((s.sesionesIniciadas || 0) > 0) {
-              // La clave puede ser el username saneado o el username directo.
-              loggedSet.add(key.toLowerCase());
-              if (s.usuario) loggedSet.add(String(s.usuario).toLowerCase());
-            }
-          }
-        }
-      }
+      const loggedSet = await this.usuariosConSesion();
 
       const neverLogged = candidates.filter((u: any) => {
         const usr = String(u.usuario || u.dato_1 || '').toLowerCase();
@@ -597,13 +584,18 @@ export class UsersInviteService {
     const digits = '23456789';
     const symbols = '!@#$%&*';
     const all = upper + lower + digits + symbols;
-    const rand = (chars: string) => chars[Math.floor(Math.random() * chars.length)];
+    const rand = (chars: string) => chars[randomInt(chars.length)];
     // Garantiza al menos uno de cada tipo.
     const parts = [rand(upper), rand(lower), rand(lower), rand(lower), rand(digits), rand(digits), rand(symbols)];
     // Rellena hasta 12 con caracteres aleatorios del conjunto completo.
     while (parts.length < 12) parts.push(rand(all));
     // Mezcla para que los tipos no queden en posición fija.
-    return parts.sort(() => Math.random() - 0.5).join('');
+    // Fisher-Yates con aleatoriedad criptográfica.
+    for (let i = parts.length - 1; i > 0; i--) {
+      const j = randomInt(i + 1);
+      [parts[i], parts[j]] = [parts[j], parts[i]];
+    }
+    return parts.join('');
   }
 
   private generarUsuarioBase(nombre: string): string {
@@ -628,6 +620,28 @@ export class UsersInviteService {
   }
 
   /** Obtiene la instancia de Database del proyecto de auditoría (proyecto Firebase separado). */
+  /**
+   * Usuarios (en minúsculas) que alguna vez iniciaron sesión, según
+   * session_summaries del RTDB de auditoría. Vacío si la auditoría no está activa.
+   */
+  async usuariosConSesion(): Promise<Set<string>> {
+    const loggedSet = new Set<string>();
+    const auditDb = await this.getAuditDb();
+    if (!auditDb) return loggedSet;
+    const snap = await auditDb.ref('session_summaries').get();
+    if (!snap.exists()) return loggedSet;
+    const all = snap.val() as Record<string, any>;
+    for (const key of Object.keys(all)) {
+      const s = all[key];
+      if ((s.sesionesIniciadas || 0) > 0) {
+        // La clave puede ser el username saneado o el username directo.
+        loggedSet.add(key.toLowerCase());
+        if (s.usuario) loggedSet.add(String(s.usuario).toLowerCase());
+      }
+    }
+    return loggedSet;
+  }
+
   private async getAuditDb() {
     try {
       const { resolveAuditApp, auditDatabase } = await import(

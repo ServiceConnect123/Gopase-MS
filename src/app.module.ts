@@ -47,6 +47,7 @@ import { FirebaseModule } from './firebase/firebase.module';
 import { HealthController } from './health/health.controller';
 import { ConfigWebController } from './config-web/config-web.controller';
 import { PayloadCryptoInterceptor } from './common/payload-crypto.interceptor';
+import { auditEnv } from './common/app-env';
 
 @Module({
   imports: [
@@ -65,9 +66,10 @@ import { PayloadCryptoInterceptor } from './common/payload-crypto.interceptor';
         privateKey: process.env.AUDIT_FIREBASE_PRIVATE_KEY,
         databaseURL: process.env.AUDIT_FIREBASE_DATABASE_URL,
       },
-      // Entorno que etiqueta los registros. En QA se define AUDIT_ENV=qa; si no
-      // se define, se asume 'prod' (más seguro: un log real no se confunde con prueba).
-      environment: (process.env.AUDIT_ENV || 'prod').toLowerCase(),
+      // Entorno que etiqueta los registros: AUDIT_ENV si se define; si no, el
+      // entorno real de la imagen (APP_ENV=qa|production). Antes, sin AUDIT_ENV,
+      // QA quedaba etiquetado como 'prod' y se mezclaba con producción.
+      environment: auditEnv(),
       // No registrar actividad del ambiente QA ni del superAdmin en el monitoreo.
       // El superAdmin realiza operaciones técnicas sobre todos los conjuntos que
       // contaminarían el historial de actividad de cada uno. QA genera ruido de pruebas.

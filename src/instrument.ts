@@ -6,6 +6,7 @@
 //   goPase pueden llevar datos de pagos / personales (y viajan cifrados).
 // - El muestreo de trazas es bajo (10%) para cuidar la cuota.
 import * as Sentry from '@sentry/nestjs';
+import { sentryEnv } from './common/app-env';
 
 /** Headers que jamás deben salir hacia Sentry. */
 const SENSITIVE_HEADERS = [
@@ -45,7 +46,7 @@ if (dsn) {
   Sentry.init({
     dsn,
     // 'qa' / 'production': se define por servicio (SENTRY_ENVIRONMENT).
-    environment: process.env.SENTRY_ENVIRONMENT || process.env.NODE_ENV || 'production',
+    environment: sentryEnv(),
     release: process.env.SENTRY_RELEASE || process.env.RENDER_GIT_COMMIT || undefined,
     tracesSampleRate: Number.isFinite(rate) && rate >= 0 && rate <= 1 ? rate : 0.1,
     // main.ts ya maneja uncaughtException para mantener vivo el proceso

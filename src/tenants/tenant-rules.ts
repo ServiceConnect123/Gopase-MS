@@ -50,6 +50,19 @@ export function tieneCartera(rol: unknown): boolean {
 }
 
 /**
+ * ¿El usuario paga cuota y cuenta en la cartera (Pagos, al día, mora, Inicio)?
+ * Los propietarios sí; los demás roles con cartera (admin, roles
+ * personalizados) solo si tienen unidad, p. ej. un admin residente. Misma regla
+ * que resumenTarifas (cuota.rules). Antes el admin sin unidad salía como deudor
+ * en mora y sumaba en los conteos de propietarios (OBS-14).
+ */
+export function pagaCuota(u: { rol?: unknown; role?: unknown; parcela?: unknown; unidad?: unknown; dato_10?: unknown } | null | undefined): boolean {
+  const r = norm(u?.rol ?? u?.role);
+  if (r === 'desactivado' || !tieneCartera(r)) return false;
+  return r === 'propietario' || !!String(u?.parcela ?? u?.unidad ?? u?.dato_10 ?? '').trim();
+}
+
+/**
  * Inquilinos con los datos de su propiedad y de su propietario, tomados del
  * propietario en vivo (si el propietario cambia de unidad o de teléfono, el
  * inquilino lo refleja sin editarlo):
@@ -126,6 +139,19 @@ const OFFSET_COLOMBIA = '-05:00';
 export function hoyISO(now: Date = new Date()): string {
   // en-CA da el formato AAAA-MM-DD.
   return new Intl.DateTimeFormat('en-CA', { timeZone: ZONA_COLOMBIA, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+}
+
+/**
+ * Celular del inquilino al crearlo. Solo es obligatorio si el acceso se le
+ * envía por WhatsApp; si se escribe, debe ser válido. Devuelve el mensaje de
+ * error o null si está bien.
+ */
+export function errorCelularInquilino(phone: unknown, enviarAcceso: unknown): string | null {
+  const digitos = String(phone ?? '').replace(/\D/g, '').length;
+  const porWhatsapp = enviarAcceso !== false;
+  if (porWhatsapp && digitos < 7) return 'Escribe el celular del inquilino: por ahí le llega su acceso.';
+  if (!porWhatsapp && digitos > 0 && digitos < 7) return 'El celular del inquilino no es válido.';
+  return null;
 }
 
 /** Hora de Colombia para mostrar: "3:16 p. m.". */

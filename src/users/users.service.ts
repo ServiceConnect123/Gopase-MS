@@ -2,8 +2,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { FirebaseService } from '../firebase/firebase.service';
 import { recoverPassword } from '../auth/password.util';
+import { claveTemporalAleatoria } from '../auth/clave-temporal.util';
 import { conPropietario } from '../tenants/tenant-rules';
 import { conflictoLogin, normLoginCon, validarLoginCon } from './login-acceso.rules';
+import { usuarioLibre, usuariosConHistorial } from './usuario-unico.rules';
+import { mensajeErrorAuth } from './auth-error.rules';
 
 /**
  * CRUD de usuarios contra Firebase (RTDB mirror/usuarios + Firebase Auth).
@@ -61,14 +64,12 @@ const MIRROR_CONJUNTOS = 'mirror/conjuntos';
 export class UsersService {
   private readonly logger = new Logger(UsersService.name);
   private readonly emailDomain: string;
-  private readonly tempPassword: string;
 
   constructor(
     private readonly firebase: FirebaseService,
     private readonly config: ConfigService,
   ) {
     this.emailDomain = this.config.get<string>('AUTH_EMAIL_DOMAIN', 'gopase.local');
-    this.tempPassword = this.config.get<string>('AUTH_TEMP_PASSWORD', 'Gopase2025*');
   }
 
   private safeKey(username: string): string {
@@ -199,19 +200,33 @@ export class UsersService {
 
   /**
    * Crea un usuario: perfil en RTDB + cuenta en Firebase Auth.
-   * La contraseña llega cifrada; si no sirve (<6), se usa la temporal y se marca
-   * mustChangePassword.
+   * La contraseña llega cifrada; si no sirve (<6), se genera una temporal
+   * ALEATORIA (distinta para cada cuenta), se marca mustChangePassword y se
+   * devuelve una sola vez en `claveTemporal` para entregarla al usuario. Con
+   * `opts.unico`, el usuario final puede llevar sufijo (ver usuarioSinHistorial)
+   * y se devuelve en `usuario`.
    */
-  async create(dto: UserDTO): Promise<{ success: boolean; message?: string; tempPassword?: boolean }> {
+  async create(
+    dto: UserDTO,
+    opts: { unico?: boolean; conSesion?: Set<string> } = {},
+  ): Promise<{ success: boolean; message?: string; tempPassword?: boolean; claveTemporal?: string; usuario?: string }> {
     if (!this.firebase.isEnabled()) return { success: false, message: 'Servicio no disponible.' };
-    const usuario = String(dto.usuario || '').trim();
-    if (!usuario) return { success: false, message: 'El usuario (username) es obligatorio.' };
-    const key = this.safeKey(usuario);
+    const pedido = String(dto.usuario || '').trim();
+    if (!pedido) return { success: false, message: 'El usuario (username) es obligatorio.' };
 
     const db = this.firebase.db();
-    const ref = db.ref(`${MIRROR_USERS}/${key}`);
-    const existing = await ref.get();
+    const existing = await db.ref(`${MIRROR_USERS}/${this.safeKey(pedido)}`).get();
     if (existing.exists()) return { success: false, message: 'El usuario ya existe.' };
+
+    // Si el usuario perteneció a una cuenta eliminada (quedan pagos, acuerdos,
+    // inquilinos o sesiones a su nombre), la cuenta nueva no lo reutiliza: se
+    // le asigna el primer sufijo libre para no heredar ese historial (OBS-26).
+    // Solo en altas cuyo usuario arma el sistema a partir del nombre (opts.unico).
+    const usuario = opts.unico ? await this.usuarioSinHistorial(pedido, opts.conSesion) : pedido;
+    if (!usuario) return { success: false, message: 'No se pudo generar un usuario disponible. Cambia el nombre.' };
+    dto = { ...dto, usuario };
+    const key = this.safeKey(usuario);
+    const ref = db.ref(`${MIRROR_USERS}/${key}`);
 
     const conjuntoId = await this.resolveConjuntoId(dto.conjunto || dto.complex || '');
     const profile = this.buildProfile(dto, conjuntoId);
@@ -221,7 +236,7 @@ export class UsersService {
     // Contraseña: descifrar la que llega (XOR). Si no sirve, temporal.
     const recovered = recoverPassword(String(dto.password || ''));
     const usaTemp = !recovered || recovered.length < 6;
-    const password = usaTemp ? this.tempPassword : recovered;
+    const password = usaTemp ? claveTemporalAleatoria() : recovered;
     // Email para Firebase Auth. Si `authEmailSintetico`, se usa username@dominio
     // (así el correo real del perfil puede repetirse entre usuarios). Si no, se
     // respeta el correo que venga (comportamiento histórico para otros flujos).
@@ -246,11 +261,42 @@ export class UsersService {
 
       // Perfil en RTDB.
       await ref.set(profile);
-      return { success: true, message: 'Usuario creado.', tempPassword: usaTemp };
+      const renombrado = usuario !== pedido;
+      return {
+        success: true,
+        message: renombrado
+          ? `Usuario creado como "${usuario}": "${pedido}" perteneció a una cuenta eliminada.`
+          : 'Usuario creado.',
+        tempPassword: usaTemp,
+        ...(usaTemp ? { claveTemporal: password } : {}),
+        usuario,
+      };
     } catch (err: any) {
       this.logger.error(`[users] create ${key} falló: ${err?.message}`);
-      return { success: false, message: err?.message || 'No se pudo crear el usuario.' };
+      return { success: false, message: mensajeErrorAuth(err, 'No se pudo crear el usuario.') };
     }
+  }
+
+  /**
+   * El usuario pedido o, si tiene historial de una cuenta eliminada, el primer
+   * sufijo libre (ver usuario-unico.rules).
+   */
+  private async usuarioSinHistorial(pedido: string, conSesion?: Set<string>): Promise<string | null> {
+    const [usuarios, pagos, acuerdos] = await Promise.all([
+      this.firebase.liveVal<Record<string, any>>(MIRROR_USERS),
+      this.firebase.liveVal<Record<string, any>>('mirror/pagos'),
+      this.firebase.liveVal<Record<string, any>>('mirror/acuerdos'),
+    ]);
+    const perfiles = Object.entries(usuarios || {}).map(([k, u]) => ({ ...(u as any), usuario: (u as any)?.usuario ?? k }));
+    const existentes = new Set<string>();
+    for (const u of perfiles) existentes.add(String(u.usuario).trim().toLowerCase());
+    const historial = usuariosConHistorial(
+      Object.values(pagos || {}) as any[],
+      Object.values(acuerdos || {}) as any[],
+      perfiles,
+    );
+    for (const s of conSesion || []) historial.add(String(s).trim().toLowerCase());
+    return usuarioLibre(pedido, existentes, historial);
   }
 
   /**
@@ -332,7 +378,7 @@ export class UsersService {
       return { success: true, message: 'Usuario actualizado.' };
     } catch (err: any) {
       this.logger.error(`[users] update ${key} falló: ${err?.message}`);
-      return { success: false, message: err?.message || 'No se pudo actualizar el usuario.' };
+      return { success: false, message: mensajeErrorAuth(err, 'No se pudo actualizar el usuario.') };
     }
   }
 
@@ -353,7 +399,7 @@ export class UsersService {
       return { success: true, message: 'Usuario eliminado.' };
     } catch (err: any) {
       this.logger.error(`[users] delete ${key} falló: ${err?.message}`);
-      return { success: false, message: err?.message || 'No se pudo eliminar el usuario.' };
+      return { success: false, message: mensajeErrorAuth(err, 'No se pudo eliminar el usuario.') };
     }
   }
 }

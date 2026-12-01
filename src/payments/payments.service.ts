@@ -1,13 +1,15 @@
 import { destinosValidos, listaMetodos, tarifaDeUsuario } from '../cuota/cuota.rules';
 import { runFinanceChat, type ChatTurn, type OwnerRow } from './finance-chat.ai';
 import { claveCache, generarConIA, guardarCache, hoyColombia, leerCache, parsearJsonIA, reducirImagen } from '../ai/gemini';
-import { tieneCartera } from '../tenants/tenant-rules';
+import { hoyISO, pagaCuota } from '../tenants/tenant-rules';
+import { pagosDelConjunto } from './pagos-conjunto.rules';
 import { Injectable, Logger } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
 import { PropertiesService } from '../properties/properties.service';
 import { ReportsService } from '../reports/reports.service';
 import { FundsService, DEFAULT_FUND_NAME } from '../funds/funds.service';
 import { ReceiptData } from '../notifications/receipt-image.generator';
+import { frontendUrl } from '../common/app-env';
 
 /**
  * Lecturas y cálculos de la pantalla de Pagos, movidos del frontend al backend.
@@ -35,6 +37,8 @@ export interface Pago {
   dupOk?: boolean;
   /** Fecha/hora de creación del registro (ISO). Vacía en pagos antiguos. */
   createdAt?: string;
+  /** Conjunto del pago (pagos registrados desde Firebase; vacío en algunos antiguos). */
+  conjunto?: string;
 }
 
 interface Usuario {
@@ -362,7 +366,7 @@ export class PaymentsService {
     ]);
     const pagos = this.filterPagosByYear(pagosAll, year);
 
-    let users = usuarios.filter((u) => tieneCartera(u.rol));
+    let users = usuarios.filter((u) => pagaCuota(u));
     if (!isSuperAdmin && conjunto) {
       users = users.filter((u) => (u.conjunto || '') === conjunto);
     }
@@ -645,7 +649,7 @@ export class PaymentsService {
     const now = new Date();
     const diaDelMes = now.getDate();
 
-    let users = usuarios.filter((u) => tieneCartera(u.rol));
+    let users = usuarios.filter((u) => pagaCuota(u));
     if (!isSuperAdmin && conjunto) {
       users = users.filter((u) => (u.conjunto || '') === conjunto);
     }
@@ -676,7 +680,7 @@ export class PaymentsService {
 
     return {
       conjunto: conjunto || (isSuperAdmin ? 'Todos los conjuntos' : ''),
-      generadoEl: now.toISOString().split('T')[0],
+      generadoEl: hoyISO(now),
       diaDelMes,
       graciaActiva,
       diasGracia,
@@ -708,10 +712,8 @@ export class PaymentsService {
     const pagos = year > 0 ? this.pagosDelAnio(pagosAll, year) : pagosAll;
     let filtered = pagos;
     if (!isSuperAdmin && conjunto) {
-      const usuariosDelConjunto = new Set(
-        usuarios.filter((u) => (u.conjunto || '') === conjunto).map((u) => u.usuario),
-      );
-      filtered = pagos.filter((p) => usuariosDelConjunto.has(p.usuario));
+      const esDelConjunto = pagosDelConjunto(usuarios, conjunto);
+      filtered = pagos.filter(esDelConjunto);
     }
     return filtered.map((p) => this.withPositionalAliases(p));
   }
@@ -740,7 +742,7 @@ export class PaymentsService {
       this.readCollection<Usuario>('usuarios'),
     ]);
     const pagos = this.filterPagosByYear(pagosAll, year);
-    let users = usuarios.filter((u) => tieneCartera(u.rol));
+    let users = usuarios.filter((u) => pagaCuota(u));
     if (conjunto) users = users.filter((u) => (u.conjunto || '') === conjunto);
 
     const debtors = users
@@ -854,10 +856,7 @@ export class PaymentsService {
     // Pagos del conjunto (todos los años), solo Confirmado.
     let pagosConjunto = pagosAll;
     if (!isSuperAdmin && conjunto) {
-      const delConjunto = new Set(
-        usuarios.filter((u) => (u.conjunto || '') === conjunto).map((u) => u.usuario),
-      );
-      pagosConjunto = pagosAll.filter((p) => delConjunto.has(p.usuario));
+      pagosConjunto = pagosAll.filter(pagosDelConjunto(usuarios, conjunto));
     }
     // Lo recibido de un pago parcial también es dinero en caja.
     const pagosConfirmados = pagosConjunto.filter(
@@ -1395,7 +1394,7 @@ export class PaymentsService {
     pagadoPor?: { usuario: string; nombre: string; rol: string } | null;
   }): Promise<{ success: boolean; ids: string[]; pagos: Pago[]; message?: string }> {
     const db = this.firebase.db();
-    const hoy = new Date().toISOString().split('T')[0];
+    const hoy = hoyISO();
     const ids: string[] = [];
     const pagos: Pago[] = [];
     const updates: Record<string, any> = {};
@@ -1542,7 +1541,7 @@ export class PaymentsService {
     if (!usuario || !meses.length) return { meses: [], ids: [] };
     const ya: string[] = Array.isArray(acuerdo.coberturaPagoIds) ? acuerdo.coberturaPagoIds : [];
     const cob = await this.coberturaDe(usuario);
-    const hoy = new Date().toISOString().split('T')[0];
+    const hoy = hoyISO();
     const updates: Record<string, any> = {};
     const ids: string[] = [];
     const cubiertos: string[] = [];
@@ -2025,7 +2024,7 @@ export class PaymentsService {
           vinculoCuota.cuota,
           input.estado === 'Confirmado' ? 'pagado' : 'pendiente',
           input.id,
-          String(pago.fecha || new Date().toISOString().split('T')[0]),
+          String(pago.fecha || hoyISO()),
         );
       } catch {
         reservaMsg += ' (Error actualizando la cuota del acuerdo.)';
@@ -2348,9 +2347,9 @@ Sé conservador: si NO hay evidencia real de manipulación, marca esAutentico=tr
       external_reference: externalReference,
       payment_methods: paymentMethods,
       back_urls: {
-        success: input.successUrl || 'https://gopase.vercel.app/app/payments?status=success',
-        failure: input.failureUrl || 'https://gopase.vercel.app/app/payments?status=failure',
-        pending: input.pendingUrl || 'https://gopase.vercel.app/app/payments?status=pending',
+        success: input.successUrl || `${frontendUrl()}/app/payments?status=success`,
+        failure: input.failureUrl || `${frontendUrl()}/app/payments?status=failure`,
+        pending: input.pendingUrl || `${frontendUrl()}/app/payments?status=pending`,
       },
       auto_return: 'approved',
       statement_descriptor: 'GOPASE ADM',
@@ -2370,7 +2369,7 @@ Sé conservador: si NO hay evidencia real de manipulación, marca esAutentico=tr
       // Registrar los pagos como "Procesando" en mirror/pagos (no en Sheets).
       const db = this.firebase.db();
       const updates: Record<string, any> = {};
-      const hoy = new Date().toISOString().split('T')[0];
+      const hoy = hoyISO();
       const base = Date.now().toString();
       const registrar = (id: string, concepto: string) => {
         updates[`mirror/pagos/${this.safeKey(id)}`] = {
