@@ -7,14 +7,22 @@ import { PropertiesService } from '../properties/properties.service';
 import { WhatsappService, MensajeEntrante, MensajeSinPago } from '../whatsapp/whatsapp.service';
 import { debeInducir, mensajeInduccion } from './pagos-wsp.induccion';
 import { conPropietario } from '../tenants/tenant-rules';
-import { MESES, PagoWspParseado, normTelefono, parsearMensajePago } from './pagos-wsp.parser';
+import { MESES, PagoWspParseado, normTelefono, parsearMensajeLibre, parsearMensajePago, parsearMeses } from './pagos-wsp.parser';
 import { MENSAJE_MATCH, identificarPagador, nombreCorto } from './pagos-wsp.matcher';
+import { filtroDestino } from './pagos-wsp.destino';
 
 /**
- * Pagos por WhatsApp: el número vinculado del conjunto lee los mensajes con
- * #pago + foto del comprobante (en el grupo configurado y/o en su chat), y crea
- * el pago "Pendiente" (en revisión) a nombre del propietario identificado.
- * Nunca confirma un pago: el admin lo valida en Pagos, como los de la app.
+ * Pagos por WhatsApp: el número vinculado del conjunto lee las fotos de
+ * comprobantes (en el grupo configurado y/o en su chat), con #pago o con texto
+ * libre ("Pago admon parcela 16B diciembre"), y crea el pago "Pendiente" (en
+ * revisión) a nombre del propietario identificado. Nunca confirma un pago: el
+ * admin lo valida en Pagos, como los de la app.
+ *
+ * Solo se procesan comprobantes cuyo DESTINO es la llave Bre-B o una cuenta de
+ * recaudo del conjunto (lo verifica la IA). Fotos que no son comprobantes,
+ * transferencias a otras cuentas o comprobantes que no se pueden verificar
+ * (conjunto sin Gemini o sin llave/cuentas) se ignoran: en el grupo sin
+ * responder; solo quedan en la bitácora.
  *
  * RTDB:
  *   config/pagos_wsp/{conjKey}       configuración del conjunto
@@ -214,7 +222,9 @@ export class PagosWspService implements OnModuleInit {
   // ------------------------------------------------------------ mensajes
   /** Llamado por WhatsappService por cada mensaje entrante permitido. */
   private async atender(m: MensajeEntrante): Promise<void> {
-    if (!m.texto || !/#\s?pago\b/i.test(m.texto)) return; // el resto se ignora sin costo
+    // Con #pago, o una foto (adjunta o citada) aunque no traiga #pago. El resto se ignora sin costo.
+    const conMarca = !!m.texto && /#\s?pago\b/i.test(m.texto);
+    if (!conMarca && !m.imagen?.length) return;
     const clave = this.claveConj(m.conjunto);
     const ahora = Date.now();
     this.ultimoPago.set(`${clave}|${m.responderA}`, ahora);
@@ -235,7 +245,11 @@ export class PagosWspService implements OnModuleInit {
 
   /** Lógica completa de un mensaje (sin enviar nada: devuelve qué responder). */
   async procesar(m: MensajeEntrante): Promise<Salida> {
-    const parseado = parsearMensajePago(m.texto);
+    // Con #pago: formato con etiquetas o corto. Sin #pago (foto con texto libre):
+    // solo unidad, meses y valor; nunca se pide corregir palabras.
+    const conMarca = /#\s?pago\b/i.test(m.texto || '');
+    if (!conMarca && !m.imagen?.length) return { estado: 'ignorado' };
+    const parseado = conMarca ? parsearMensajePago(m.texto) : parsearMensajeLibre(m.texto || '');
     if (!parseado.esPago) return { estado: 'ignorado' };
     const conj = this.claveConj(m.conjunto);
     const origen = m.esGrupo ? 'grupo' : 'chat';
@@ -269,40 +283,60 @@ export class PagosWspService implements OnModuleInit {
       };
     }
 
-    // ¿Quién paga?
-    const usuarios = conPropietario(((await this.firebase.liveValues<any>('mirror/usuarios')) || []) as any[]);
-    const match = identificarPagador({ usuarios, conjunto: m.conjunto, parseado, telefonoRemitente: m.telefono });
-    if (!match.ok) {
-      await registrar('rechazado', { motivo: match.motivo });
-      return { estado: 'rechazado', respuesta: MENSAJE_MATCH[match.motivo], reaccion: m.esGrupo ? '❓' : undefined };
-    }
-    const cuenta = match.cuenta.usuario;
-
     // Mismo comprobante enviado antes (mismo archivo).
     const hash = createHash('sha256').update(m.imagen).digest('hex').slice(0, 32);
     const previos = (await this.firebase.liveVal<Record<string, any>>(`wsp_pagos/registros/${conj}`).catch(() => null)) || {};
-    if (await this.comprobanteVigente(previos, hash)) {
-      await registrar('duplicado', { motivo: 'imagen_repetida', usuario: cuenta, hash });
+    if (await this.comprobanteVigente(previos, (r) => r?.hash === hash)) {
+      await registrar('duplicado', { motivo: 'imagen_repetida', hash });
+      // En el grupo, sin #pago, no se responde (p. ej. alguien reenvía la misma captura).
+      if (m.esGrupo && !conMarca) return { estado: 'duplicado' };
       return { estado: 'duplicado', respuesta: 'Este comprobante ya se había registrado. No lo volví a registrar.', reaccion: m.esGrupo ? '🔁' : undefined };
     }
 
-    // Lectura del comprobante con IA (monto, autenticidad, cuenta de destino).
+    // Lectura del comprobante con IA (monto, autenticidad, cuenta de destino,
+    // número de operación y concepto). Va ANTES de identificar a la persona:
+    // solo se procesan transferencias a la llave o cuentas del conjunto.
     const fondo = (parseado.fondo || '').trim() || (await this.getConfig(m.conjunto)).fondo || 'Administración';
     const base64 = m.imagen.toString('base64');
     const ia = await this.payments
       .analyzeReceipt({ conjunto: m.conjunto, imageBase64: base64, validarDestino: true, tipoRecaudo: fondo })
       .catch(() => ({ success: false }) as any);
     const an = ia?.success ? ia.analysis : null;
-    // La IA dice que la foto no es un comprobante (selfie, paisaje, documento…): no se crea el pago.
-    if (an && an.esComprobante === false) {
-      await registrar('rechazado', { motivo: `no_es_comprobante${an.motivo ? `: ${String(an.motivo).slice(0, 120)}` : ''}`, hash });
-      return {
-        estado: 'rechazado',
-        respuesta: 'La imagen no parece un comprobante de pago. Envía la *captura de la transferencia* con #pago en el pie de foto (o responde a esa captura con #pago).',
-        reaccion: m.esGrupo ? '❓' : undefined,
-      };
+    const filtro = filtroDestino(an);
+    if (!filtro.ok) {
+      // Una foto cualquiera del grupo (no es comprobante) no se anota: sería
+      // ruido en el historial. Lo demás sí, para que el admin lo vea.
+      const fotoCualquiera = m.esGrupo && !conMarca && filtro.motivo.startsWith('no_es_comprobante');
+      if (!fotoCualquiera) await registrar('ignorado', { motivo: filtro.motivo, hash });
+      // En el grupo no se responde (puede ser cualquier foto o un pago a otra
+      // cuenta). En el chat privado, o si escribió #pago, se explica.
+      if (m.esGrupo && !conMarca) return { estado: 'ignorado' };
+      return { estado: 'ignorado', respuesta: filtro.respuesta, reaccion: m.esGrupo ? '❓' : undefined };
     }
-    const detectado = ia?.success ? Number(ia.monto) || 0 : 0;
+
+    // Mismo número de operación ya registrado (el mismo pago en otra captura o reenviado).
+    const numOp = String(an.numeroOperacion || '').replace(/[^A-Za-z0-9]/g, '');
+    if (numOp.length >= 6 && (await this.comprobanteVigente(previos, (r) => r?.numOp === numOp))) {
+      await registrar('duplicado', { motivo: 'operacion_repetida', numOp, hash });
+      if (m.esGrupo && !conMarca) return { estado: 'duplicado' };
+      return { estado: 'duplicado', respuesta: 'Ese pago (mismo número de operación) ya se había registrado. No lo volví a registrar.', reaccion: m.esGrupo ? '🔁' : undefined };
+    }
+
+    // ¿Quién paga? (usuario/documento/teléfono escritos, la unidad, o el teléfono que envía)
+    const usuarios = conPropietario(((await this.firebase.liveValues<any>('mirror/usuarios')) || []) as any[]);
+    const match = identificarPagador({ usuarios, conjunto: m.conjunto, parseado, telefonoRemitente: m.telefono, texto: m.texto });
+    if (!match.ok) {
+      await registrar('rechazado', { motivo: match.motivo, hash, numOp });
+      const respuesta = !conMarca && match.motivo === 'sin_identificador'
+        ? `Recibimos tu comprobante${ia.monto ? ` de ${pesos(Number(ia.monto))}` : ''}, pero no sé de qué unidad es. Responde a la foto con tu parcela y el mes, por ejemplo: *Parcela 16B – diciembre*.`
+        : MENSAJE_MATCH[match.motivo];
+      return { estado: 'rechazado', respuesta, reaccion: m.esGrupo ? '❓' : undefined };
+    }
+    const cuenta = match.cuenta.usuario;
+
+    // Meses: los escritos; si no hay, los del concepto del comprobante ("Mes Diciembre 2026").
+    if (!parseado.meses.length && an.concepto) parseado.meses = parsearMeses(String(an.concepto), false, []);
+    const detectado = Number(ia.monto) || 0;
     const valor = parseado.valor || detectado || undefined;
 
     // Meses a pagar.
@@ -313,12 +347,10 @@ export class PagosWspService implements OnModuleInit {
       return { estado: 'rechazado', respuesta: per.message };
     }
 
-    // Marcas para la revisión del admin (mismas que usa la app).
+    // Marcas para la revisión del admin (mismas que usa la app). El destino ya
+    // se verificó arriba (si no era el del conjunto, el pago no llega aquí).
     const flags: string[] = [];
-    // Sin lectura de la IA (sin Gemini configurado o falló): el admin debe revisarlo a mano.
-    if (!an) flags.push('SIN_VALIDAR');
-    if (an && an.esAutentico === false) flags.push('MANIPULACION');
-    if (an?.checkedDestinatario && !an.destinatarioCorrecto) flags.push('DESTINATARIO');
+    if (an.esAutentico === false) flags.push('MANIPULACION');
     if (parseado.valor && detectado && Math.abs(parseado.valor - detectado) > Math.max(1000, detectado * 0.02)) flags.push('MONTO');
 
     // Comprobante a Drive (si falla, el pago igual queda con la marca de WhatsApp).
@@ -326,7 +358,10 @@ export class PagosWspService implements OnModuleInit {
     const nombreArchivo = `comprobante_${cuenta}_${per.periodos.map((p) => p.mes).join('-')}_${per.periodos[0].anio}_wsp_${Date.now()}.jpg`;
     const subida = await this.drive.uploadImage(base64, nombreArchivo, secrets?.driveFolderId || '').catch(() => ({ success: false }) as any);
     const viaFoto = m.imagenOrigen === 'citada' ? ' (respuesta a la foto)' : m.imagenOrigen === 'anterior' ? ' (foto enviada antes)' : '';
-    const nota = `WhatsApp ${origen} desde +57${normTelefono(m.telefono) || '?'}${viaFoto}`;
+    const porUnidad = match.via === 'unidad'
+      ? ` · por unidad ${match.cuenta.parcela || ''}${match.confirmado ? '' : ' (sin coincidencia de nombre ni teléfono: revisar)'}`
+      : '';
+    const nota = `WhatsApp ${origen} desde +57${normTelefono(m.telefono) || '?'}${viaFoto}${porUnidad}${numOp ? ` · op ${numOp}` : ''}`;
     const referencia = `${subida?.success && subida.directLink ? `IMG:${subida.directLink} | ` : ''}${nota}${flags.length ? ` [AI:${flags.join(',')}]` : ''}`;
     const porMes = valor ? Math.round(valor / per.periodos.length) : pagables.cuota || 0;
 
@@ -351,6 +386,7 @@ export class PagosWspService implements OnModuleInit {
       usuario: cuenta,
       ids: res.ids,
       hash,
+      numOp: numOp || null,
       meses: listaMeses(per.periodos),
       valor: total,
       flags: flags.join(','),
@@ -358,11 +394,7 @@ export class PagosWspService implements OnModuleInit {
     });
 
     const quien = `${nombreCorto(match.cuenta.nombre)}${match.cuenta.parcela ? ` · ${match.cuenta.parcela}` : ''}`;
-    const avisos = flags.includes('DESTINATARIO')
-      ? '\n⚠️ La cuenta de destino no parece ser la del conjunto; la administración lo revisará.'
-      : flags.includes('MONTO')
-        ? `\n⚠️ El valor escrito no coincide con el del comprobante (${pesos(detectado)}).`
-        : '';
+    const avisos = flags.includes('MONTO') ? `\n⚠️ El valor escrito no coincide con el del comprobante (${pesos(detectado)}).` : '';
     const sugerencia = m.esGrupo && match.via === 'documento' ? '\n\nPor privacidad, en el grupo usa tu usuario o teléfono en vez del documento.' : '';
     const firma = m.esGrupo ? '' : FIRMA_REDES;
     const respuesta = `✅ Recibimos tu pago de ${listaMeses(per.periodos)} por ${pesos(total)} (${quien}). Queda en revisión de la administración.${avisos}${sugerencia}${firma}`;
@@ -432,12 +464,13 @@ export class PagosWspService implements OnModuleInit {
   }
 
   /**
-   * ¿Este comprobante ya está en un pago vigente? Si el admin rechazó (o eliminó)
+   * ¿Este comprobante (mismo archivo o mismo número de operación) ya está en un
+   * pago vigente? Si el admin rechazó (o eliminó)
    * todos los pagos que creó, se permite reenviarlo.
    */
-  private async comprobanteVigente(previos: Record<string, any>, hash: string): Promise<boolean> {
+  private async comprobanteVigente(previos: Record<string, any>, mismo: (r: any) => boolean): Promise<boolean> {
     for (const r of Object.values(previos)) {
-      if (r?.hash !== hash || r?.estado !== 'registrado') continue;
+      if (!mismo(r) || r?.estado !== 'registrado') continue;
       const ids: string[] = Array.isArray(r.ids) ? r.ids : [];
       if (!ids.length) return true;
       for (const id of ids) {

@@ -26,6 +26,11 @@ export interface PagoWspParseado {
   meses: Array<{ mes: string; idx: number; anio?: number }>;
   valor?: number;
   fondo?: string;
+  /**
+   * Unidad escrita ("parcela 16B", "casa 6", "torre 2 apto 301"): sus códigos
+   * en minúsculas y sin ceros a la izquierda (["16b"], ["2", "301"]).
+   */
+  unidad?: string[];
   /** Palabras que no se entendieron (p. ej. un mes mal escrito): se pide corregir. */
   desconocidos: string[];
 }
@@ -139,9 +144,13 @@ const ETIQUETAS: Array<[RegExp, 'usuario' | 'documento' | 'telefono' | 'mes' | '
 ];
 
 export function parsearMensajePago(texto: string): PagoWspParseado {
-  const raw = String(texto || '');
-  const res: PagoWspParseado = { esPago: /(^|\s)#\s?pago\b/i.test(sinTildes(raw)), meses: [], desconocidos: [] };
+  const original = String(texto || '');
+  const res: PagoWspParseado = { esPago: /(^|\s)#\s?pago\b/i.test(sinTildes(original)), meses: [], desconocidos: [] };
   if (!res.esPago) return res;
+  // La unidad ("parcela 16B") se lee aparte y se quita del texto, para que
+  // "parcela" no se tome como usuario ni el código como valor.
+  const unidad = parsearUnidad(original);
+  const raw = original.replace(RE_UNIDAD, ' ');
 
   // Datos con etiqueta: en cualquier parte. Sin etiqueta: solo después de #pago
   // (así un saludo antes del #pago no se toma como usuario).
@@ -206,6 +215,75 @@ export function parsearMensajePago(texto: string): PagoWspParseado {
     if (/[a-zñ]/i.test(t)) res.desconocidos.push(t.replace(/[.,;:!?]+$/, ''));
   }
   if (!res.meses.length && restoMeses.length) res.meses = parsearMeses(restoMeses.join(' '), false, res.desconocidos);
+  if (unidad.length) res.unidad = unidad;
+  return res;
+}
+
+/** Palabras que anuncian una unidad: "parcela 16B", "casa 6", "apto 301", "lote 4"… */
+const RE_UNIDAD =
+  /\b(?:parcela|parc|casa|apto|apartamento|apt|lote|unidad|torre|interior|int|manzana|mz|local|bloque)\.?\s*[:=]?\s*(?:n(?:o|ro|um|°|º)?\.?\s*)?#?\s*(\d{1,4}\s?[a-z]?|[a-z]\s?\d{1,4})(?![\w])/gi;
+
+/** Código de unidad comparable: sin espacios ni ceros a la izquierda ("016 B" → "16b"). */
+export function codigoUnidad(t: string): string {
+  return norm(t).replace(/\s+/g, '').replace(/^0+(?=\d)/, '');
+}
+
+/** Códigos de unidad escritos en el texto, en orden ("torre 2 apto 301" → ["2", "301"]). */
+export function parsearUnidad(texto: string): string[] {
+  const out: string[] = [];
+  for (const m of sinTildes(String(texto || '')).matchAll(RE_UNIDAD)) {
+    const c = codigoUnidad(m[1]);
+    if (c && !out.includes(c)) out.push(c);
+  }
+  return out;
+}
+
+/** Códigos de la unidad registrada del usuario ("Parcela 16B" → ["16b"], "Torre 2 301" → ["2", "301"]). */
+export function codigosDeParcela(parcela: unknown): string[] {
+  const t = norm(String(parcela ?? '')).replace(/[-_/#]/g, ' ');
+  const out: string[] = [];
+  for (const m of t.matchAll(/(\d{1,4}\s?[a-z]?|\b[a-z]\s?\d{1,4})(?![\w])/g)) {
+    const c = codigoUnidad(m[1]);
+    if (c && !out.includes(c)) out.push(c);
+  }
+  return out;
+}
+
+/**
+ * ¿La unidad escrita es la del usuario? Iguales en todos sus códigos, o la
+ * unidad registrada tiene un solo código y es el último escrito
+ * ("villa 2 parcela 16B" ↔ "16B").
+ */
+export function mismaUnidad(escrita: string[] | undefined, parcela: unknown): boolean {
+  const reg = codigosDeParcela(parcela);
+  if (!escrita?.length || !reg.length) return false;
+  if (escrita.join('|') === reg.join('|')) return true;
+  return reg.length === 1 && escrita[escrita.length - 1] === reg[0];
+}
+
+/**
+ * Mensaje SIN #pago que acompaña (o responde) a la foto de un comprobante, con
+ * texto libre: "Pago admon parcela 16B mes de diciembre". Se toman la unidad,
+ * los meses y el valor (si lo escriben con $ o con puntos de miles); el resto
+ * (nombres, saludos, el nombre del conjunto) se ignora sin pedir corrección.
+ */
+export function parsearMensajeLibre(texto: string): PagoWspParseado {
+  const raw = String(texto || '');
+  const res: PagoWspParseado = { esPago: true, meses: [], desconocidos: [] };
+  const unidad = parsearUnidad(raw);
+  if (unidad.length) res.unidad = unidad;
+  // Meses: palabras de mes exactas o abreviadas (sin corregir errores: un
+  // nombre propio podría parecerse a un mes).
+  const sinUnidad = sinTildes(raw).replace(RE_UNIDAD, ' ');
+  const toks = norm(sinUnidad).replace(/[,;:/()]/g, ' ').replace(/\s*-\s*/g, ' - ').split(/\s+/).filter(Boolean);
+  const mesesTexto = toks.filter((t, i) => ABREV[t.replace(/\.$/, '')] !== undefined || ((t === '-' || t === 'a' || t === 'y' || t === 'hasta' || esAnio(t)) && i > 0));
+  res.meses = parsearMeses(mesesTexto.join(' '), false, []);
+  for (const t of raw.split(/\s+/)) {
+    if (/^\$/.test(t) || /^\d{1,3}([.,]\d{3})+([.,]\d{2})?$/.test(t)) {
+      res.valor = parsearValor(t);
+      if (res.valor) break;
+    }
+  }
   return res;
 }
 

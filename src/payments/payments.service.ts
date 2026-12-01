@@ -2183,7 +2183,7 @@ export class PaymentsService {
     const prompt = `Fecha de hoy: ${hoy} (Colombia). Un comprobante con fecha igual o anterior a hoy es normal; no lo marques como sospechoso por el año.
 
 Eres un perito forense digital especializado en detectar fraude en comprobantes de pago bancarios (Nequi, Daviplata, Bancolombia, transferencias Bre-B en Colombia). Analiza esta imagen con rigor y responde SOLO en JSON exacto (sin markdown, sin backticks):
-{"esComprobante": true/false, "esAutentico": true/false, "tipoAlteracion": "ninguna|edicion|generada_ia|sospechosa", "nivelRiesgo": "bajo|medio|alto", "destinatarioCorrecto": true/false, "monto": numero, "motivo": "texto"}
+{"esComprobante": true/false, "esAutentico": true/false, "tipoAlteracion": "ninguna|edicion|generada_ia|sospechosa", "nivelRiesgo": "bajo|medio|alto", "destinatarioCorrecto": true/false, "monto": numero, "numeroOperacion": "texto", "concepto": "texto", "motivo": "texto"}
 
 Definiciones:
 1. esComprobante: true si la imagen es un comprobante/recibo de pago, transferencia bancaria o captura de transacción. false si es una foto normal, selfie, paisaje o documento no financiero.
@@ -2202,7 +2202,11 @@ Definiciones:
 
 6. monto: valor entero total pagado en pesos colombianos. En Colombia el punto es separador de miles y la coma decimales. Ej: "60.000,00"=60000, "$120.000"=120000, "1.200.000"=1200000. Solo el número entero sin puntos ni comas. Si no lo identificas, 0.
 
-7. motivo: explica en 1-2 frases concretas QUÉ señales viste (dónde y por qué). Si es auténtico, di "Sin señales de alteración".
+7. numeroOperacion: el número de operación, referencia, comprobante o aprobación de la transacción, tal como aparece (solo letras y números). "" si no lo hay.
+
+8. concepto: el texto de concepto, descripción o mensaje de la transferencia, tal como aparece (ej: "Mes Diciembre 2026"). "" si no lo hay.
+
+9. motivo: explica en 1-2 frases concretas QUÉ señales viste (dónde y por qué). Si es auténtico, di "Sin señales de alteración".
 
 Sé conservador: si NO hay evidencia real de manipulación, marca esAutentico=true y tipoAlteracion="ninguna". No inventes fraude donde no lo hay. Responde SOLO el JSON.`;
     const r = await generarConIA({
@@ -2228,6 +2232,8 @@ Sé conservador: si NO hay evidencia real de manipulación, marca esAutentico=tr
         tipoAlteracion: analysis.tipoAlteracion || (analysis.esAutentico ? 'ninguna' : 'sospechosa'),
         nivelRiesgo: analysis.nivelRiesgo || (analysis.esAutentico ? 'bajo' : 'medio'),
         destinatarioCorrecto: !!analysis.destinatarioCorrecto,
+        numeroOperacion: String(analysis.numeroOperacion ?? '').replace(/[^A-Za-z0-9]/g, '').slice(0, 64),
+        concepto: String(analysis.concepto ?? '').slice(0, 200),
         motivo: analysis.motivo || '',
         checkedDestinatario: !!cuentaEsperada,
         cuentaEsperada,

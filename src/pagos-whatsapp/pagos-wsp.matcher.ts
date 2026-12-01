@@ -1,5 +1,5 @@
 import { esInquilino, estadoInquilino, tieneCartera } from '../tenants/tenant-rules';
-import { PagoWspParseado, normTelefono } from './pagos-wsp.parser';
+import { PagoWspParseado, mismaUnidad, normTelefono } from './pagos-wsp.parser';
 
 /**
  * Identifica a quién corresponde un pago enviado por WhatsApp, dentro del
@@ -27,12 +27,17 @@ export type ResultadoMatch =
       persona: UsuarioWsp;
       /** Cuenta de cartera donde va el pago (el propietario si es inquilino). */
       cuenta: UsuarioWsp;
-      via: 'usuario' | 'documento' | 'telefono' | 'remitente';
+      via: 'usuario' | 'documento' | 'telefono' | 'remitente' | 'unidad';
+      /**
+       * Solo con via 'unidad': el nombre escrito o el teléfono que envía
+       * coinciden con alguien de esa unidad (si no, el admin debe revisarlo).
+       */
+      confirmado?: boolean;
       /** El que envía no es el titular identificado. */
       enviadoPorOtro: boolean;
       pagadoPor: { usuario: string; nombre: string; rol: string } | null;
     }
-  | { ok: false; motivo: 'sin_identificador' | 'no_encontrado' | 'ambiguo' | 'sin_cartera' | 'inquilino_sin_permiso' };
+  | { ok: false; motivo: 'sin_identificador' | 'no_encontrado' | 'ambiguo' | 'sin_cartera' | 'inquilino_sin_permiso' | 'unidad_no_encontrada' };
 
 const n = (s: unknown) => String(s ?? '').trim().toLowerCase();
 const doc = (u: UsuarioWsp) => String(u.docNum ?? u.documentNumber ?? '').replace(/\D/g, '');
@@ -51,16 +56,71 @@ function cuentaDe(persona: UsuarioWsp, todos: UsuarioWsp[]):
   return { ok: true, cuenta: persona, pagadoPor: null };
 }
 
+const sinTildes = (s: unknown) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+/**
+ * ¿El texto menciona a la persona? Al menos una palabra de su nombre (3+ letras)
+ * aparece en el texto, sin importar tildes ni mayúsculas.
+ */
+export function nombreEnTexto(nombre: unknown, texto: unknown): boolean {
+  const palabras = new Set(sinTildes(texto).split(/[^a-zñ]+/).filter(Boolean));
+  return sinTildes(nombre)
+    .split(/[^a-zñ]+/)
+    .filter((w) => w.length >= 3)
+    .some((w) => palabras.has(w));
+}
+
+/**
+ * Pagador por la UNIDAD escrita ("parcela 16B"). La cuenta es la que paga cuota
+ * en esa unidad; si hay varias, desempatan el teléfono que envía o el nombre
+ * escrito. Si quien envía es el inquilino de esa unidad (habilitado), queda
+ * como quien pagó.
+ */
+function porUnidad(params: { usuarios: UsuarioWsp[]; delConjunto: UsuarioWsp[]; unidad: string[]; remitente: string; texto?: string }): ResultadoMatch {
+  const { usuarios, delConjunto, unidad, remitente, texto } = params;
+  const enUnidad = delConjunto.filter((u) => n(u.rol) !== 'desactivado' && mismaUnidad(unidad, u.parcela));
+  const cuentas = enUnidad.filter((u) => tieneCartera(u.rol));
+  if (!cuentas.length) return { ok: false, motivo: 'unidad_no_encontrada' };
+  const porTel = (l: UsuarioWsp[]) => (remitente ? l.filter((u) => tel(u) === remitente) : []);
+  const porNombre = (l: UsuarioWsp[]) => l.filter((u) => nombreEnTexto(u.nombre, texto));
+  let cuenta = cuentas.length === 1 ? cuentas[0] : undefined;
+  if (!cuenta) {
+    const t = porTel(cuentas);
+    const nn = porNombre(cuentas);
+    cuenta = t.length === 1 ? t[0] : nn.length === 1 ? nn[0] : undefined;
+    if (!cuenta) return { ok: false, motivo: 'ambiguo' };
+  }
+  let persona: UsuarioWsp = cuenta;
+  let pagadoPor: { usuario: string; nombre: string; rol: string } | null = null;
+  const remitentePersona = porTel(enUnidad)[0];
+  if (remitentePersona && esInquilino(remitentePersona.rol)) {
+    const c = cuentaDe(remitentePersona, usuarios);
+    if (c.ok && n(c.cuenta.usuario) === n(cuenta.usuario)) {
+      persona = remitentePersona;
+      pagadoPor = c.pagadoPor;
+    }
+  }
+  const confirmado = !!remitentePersona || porNombre(enUnidad).length > 0;
+  const enviadoPorOtro = !!remitente && tel(persona) !== remitente;
+  return { ok: true, persona, cuenta, via: 'unidad', confirmado, enviadoPorOtro, pagadoPor };
+}
+
 export function identificarPagador(params: {
   usuarios: UsuarioWsp[];
   conjunto: string;
   parseado: PagoWspParseado;
   telefonoRemitente?: string;
+  /** Texto del mensaje (para confirmar por el nombre escrito). */
+  texto?: string;
 }): ResultadoMatch {
   const conj = n(params.conjunto);
   const delConjunto = params.usuarios.filter((u) => n(u.conjunto) === conj && n(u.usuario));
   const remitente = normTelefono(params.telefonoRemitente);
   const id = params.parseado.identificador;
+  // Sin usuario/documento/teléfono escritos pero con la unidad: se busca por la unidad.
+  if (!id && params.parseado.unidad?.length) {
+    return porUnidad({ usuarios: params.usuarios, delConjunto, unidad: params.parseado.unidad, remitente, texto: params.texto });
+  }
 
   let candidatos: UsuarioWsp[] = [];
   let via: 'usuario' | 'documento' | 'telefono' | 'remitente' = 'remitente';
@@ -116,7 +176,8 @@ export const MENSAJE_MATCH: Record<Exclude<ResultadoMatch, { ok: true }>['motivo
   sin_identificador:
     'No pude identificar a quién corresponde el pago. Escribe tu usuario, documento o teléfono, por ejemplo:\n#pago Usuario: tu_usuario',
   no_encontrado: 'No encontré ese usuario, documento o teléfono en el conjunto. Revisa el dato y vuelve a enviar el comprobante.',
-  ambiguo: 'Ese número coincide con más de una persona. Usa la etiqueta, por ejemplo:\n#pago Usuario: tu_usuario',
+  ambiguo: 'Ese dato coincide con más de una persona. Escribe también tu nombre o usa la etiqueta, por ejemplo:\n#pago Usuario: tu_usuario',
   sin_cartera: 'Esa cuenta no tiene cuotas de administración para pagar.',
   inquilino_sin_permiso: 'Tu propietario no te habilitó para pagar la administración. Pídele que lo active en GoPase.',
+  unidad_no_encontrada: 'No encontré esa parcela o unidad en el conjunto. Revisa el número y vuelve a enviar el comprobante, por ejemplo: Parcela 16B – diciembre.',
 };
