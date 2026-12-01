@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { SheetsService } from '../sheets/sheets.service';
 import { FirebaseService } from '../firebase/firebase.service';
 import { recoverPassword } from './password.util';
+import { claveTemporalAleatoria } from './clave-temporal.util';
 
 /**
  * Migración de usuarios de Google Sheets a Firebase Auth (estrategia A1).
@@ -39,7 +40,6 @@ export interface MigrateSummary {
 export class AuthMigrationService {
   private readonly logger = new Logger(AuthMigrationService.name);
   private readonly emailDomain: string;
-  private readonly tempPassword: string;
 
   constructor(
     private readonly sheets: SheetsService,
@@ -48,9 +48,6 @@ export class AuthMigrationService {
   ) {
     // Dominio del email sintético. Configurable; por defecto gopase.local.
     this.emailDomain = this.config.get<string>('AUTH_EMAIL_DOMAIN', 'gopase.local');
-    // Contraseña temporal para usuarios sin clave válida (>= 6 chars). El usuario
-    // deberá cambiarla en su primer acceso (custom claim mustChangePassword).
-    this.tempPassword = this.config.get<string>('AUTH_TEMP_PASSWORD', 'Gopase2025*');
   }
 
   /** username -> email sintético (minúsculas, saneado). */
@@ -119,7 +116,9 @@ export class AuthMigrationService {
       // Si la contraseña recuperada no sirve (ausente o < 6, que Firebase rechaza),
       // se crea al usuario con la contraseña TEMPORAL y se marca mustChangePassword.
       const usaTemp = !recovered || recovered.length < 6;
-      const password = usaTemp ? this.tempPassword : recovered;
+      // Temporal ALEATORIA por usuario (antes una fija para todos, OBS-01). Se
+      // entrega con "Generar acceso temporal" y obliga a cambiarla al entrar.
+      const password = usaTemp ? claveTemporalAleatoria() : recovered;
 
       if (dryRun) {
         summary.results.push({
