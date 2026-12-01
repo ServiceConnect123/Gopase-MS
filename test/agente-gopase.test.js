@@ -28,6 +28,16 @@ test('identifica por los últimos 10 dígitos y prefiere admin sobre propietario
   assert.strictEqual(R.usuarioPorTelefono(usuarios, '3005556677')._rol, 'inquilino');
 });
 
+test('superadmin que también es propietario: se le atiende como propietario', () => {
+  const lista = [
+    { usuario: 'jefe', nombre: 'Jefe', rol: 'superAdmin', phone: '3007778899' },
+    { usuario: 'jefe_casa', nombre: 'Jefe', rol: 'propietario', conjunto: 'Villa', phone: '3007778899' },
+    { usuario: 'solo_super', nombre: 'S', rol: 'superadmin', phone: '3001110000' },
+  ];
+  assert.strictEqual(R.usuarioPorTelefono(lista, '573007778899')._rol, 'propietario');
+  assert.strictEqual(R.usuarioPorTelefono(lista, '3001110000')._rol, 'superadmin');
+});
+
 test('pideHumano detecta cuando quieren una persona', () => {
   for (const t of ['quiero hablar con un asesor', 'Necesito una PERSONA', 'me pueden llamar?', 'hablar con alguien por favor', 'atención humana']) {
     assert.ok(R.pideHumano(t), t);

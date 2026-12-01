@@ -31,12 +31,14 @@ export function rolDe(u: any): RolAgente {
   return 'otro';
 }
 
-const PRIORIDAD: Record<RolAgente, number> = { superadmin: 0, admin: 1, propietario: 2, inquilino: 3, otro: 4 };
+// El superadmin va de último: si también es admin o propietario con el mismo
+// número, se le atiende con ese perfil (p. ej. para probar el agente).
+const PRIORIDAD: Record<RolAgente, number> = { admin: 0, propietario: 1, inquilino: 2, superadmin: 3, otro: 4 };
 
 /**
  * Usuario registrado con ese teléfono (últimos 10 dígitos). Si hay varios (p. ej.
- * propietario en dos conjuntos), se prefiere superadmin > admin > propietario >
- * inquilino. Los roles que no son de residentes ni de administración no se atienden.
+ * propietario en dos conjuntos), se prefiere admin > propietario > inquilino >
+ * superadmin. Los roles que no son de residentes ni de administración no se atienden.
  */
 export function usuarioPorTelefono<T = any>(usuarios: T[], telefono: string): (T & { _rol: RolAgente }) | null {
   const tel = ult10(telefono);

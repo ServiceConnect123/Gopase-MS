@@ -88,7 +88,8 @@ export class AgenteService implements OnModuleInit {
       this.logger.log(`[agente] Ignorado ${quien}: número no registrado.`);
       return;
     }
-    if (usuario._rol === 'superadmin' || (await this.esSuperAdmin(m.telefono, usuarios))) {
+    // Solo superadmin (sin perfil de admin/residente con ese número): es quien atiende.
+    if (usuario._rol === 'superadmin') {
       this.logger.log(`[agente] Ignorado ${quien}: es superadmin (es quien atiende).`);
       return;
     }
@@ -226,11 +227,6 @@ export class AgenteService implements OnModuleInit {
       .map((u) => ult10(u?.phone))
       .filter((t) => t.length === 10);
     return [...new Set([...env, ...deUsuarios])];
-  }
-
-  private async esSuperAdmin(telefono: string, usuarios: any[]): Promise<boolean> {
-    const t = ult10(telefono);
-    return !!t && (await this.telefonosSuperAdmin(usuarios)).includes(t);
   }
 
   /** Datos reales de quien escribe (solo los suyos). */
