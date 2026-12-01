@@ -4,7 +4,7 @@ import { PaymentsService } from '../payments/payments.service';
 import { PropertiesService } from '../properties/properties.service';
 import { MensajeAgente, WhatsappService } from '../whatsapp/whatsapp.service';
 import { generarConIA, hoyColombia, parsearJsonIA } from '../ai/gemini';
-import { listaMetodos, metodosPublicos } from '../cuota/cuota.rules';
+import { listaMetodos, metodosPublicos, tarifaDeUsuario } from '../cuota/cuota.rules';
 import {
   ContextoAgente,
   LimitadorMensajes,
@@ -18,6 +18,9 @@ import {
   leerRespuestaAgente,
   pideHumano,
   promptAgente,
+  contactoAdministracion,
+  proximoMesPorPagar,
+  textoZona,
   textoContexto,
   textoEscalamiento,
   ult10,
@@ -157,6 +160,7 @@ export class AgenteService implements OnModuleInit {
       { r: 'u', t: texto, ts: Date.now() },
       { r: 'a', t: out.respuesta, ts: Date.now() },
     ]);
+    // La respuesta de la IA ya avisa que pasa el caso: no se manda otro mensaje.
     if (out.escalar) await this.escalar(m, usuario, texto, out.motivo || 'El agente no pudo resolverlo', null);
   }
 
@@ -169,10 +173,12 @@ export class AgenteService implements OnModuleInit {
         { r: 'u', t: texto || '(imagen)', ts: Date.now() },
         { r: 'a', t: respuesta, ts: Date.now() },
       ]);
-    } else {
-      await this.whatsapp.responderGlobal(m.chatJid, RESPUESTA_ESCALADO);
     }
-    await this.pausar(m.chatJid);
+    // Si quien escribe también es superadmin (mismo número), no se pausa: el
+    // aviso le llega a él mismo y así puede seguir probando el agente.
+    const destinos = await this.telefonosSuperAdmin();
+    const esSuper = destinos.includes(ult10(m.telefono));
+    if (!esSuper) await this.pausar(m.chatJid);
     const aviso = textoEscalamiento({
       nombre: String(usuario?.nombre || m.nombre || ''),
       rol: String(usuario?._rol || ''),
@@ -182,7 +188,6 @@ export class AgenteService implements OnModuleInit {
       mensaje: texto,
       motivo,
     });
-    const destinos = await this.telefonosSuperAdmin();
     if (!destinos.length) this.logger.warn('[agente] No hay teléfono de superadmin (SUPERADMIN_PHONE o usuario superAdmin) para escalar.');
     for (const tel of destinos) await this.whatsapp.sendMessage(tel, aviso, null, 'gopase').catch(() => false);
     await this.firebase
@@ -247,6 +252,16 @@ export class AgenteService implements OnModuleInit {
       }
       const pagos = await this.firebase.liveValues<any>('mirror/pagos').catch(() => [] as any[]);
       c.pagos = ultimosPagos(pagos, titular, 3);
+      // Próximo mes por pagar (año actual y siguiente), calculado aquí para que la IA no lo deduzca.
+      const anio = new Date().getFullYear();
+      const estados = await Promise.all(
+        [anio, anio + 1].map(async (a) => {
+          // Tipo explícito (evita la unión MonthStatus[] | never[] en TS 5).
+          const meses: Array<{ status: string }> = await this.payments.getUserMonths(titular, a).catch(() => []);
+          return { anio: a, estados: meses.map((x) => x.status) };
+        }),
+      );
+      c.proximoMes = proximoMesPorPagar(estados) || undefined;
       if (conj) {
         c.metodos = metodosPublicos(listaMetodos(conj)).map((mm: any) =>
           mm.tipo === 'breb'
@@ -254,6 +269,31 @@ export class AgenteService implements OnModuleInit {
             : `${mm.bancoNombre || mm.banco || 'Banco'} ${mm.tipoCuenta || ''} ${mm.numero || ''}`.replace(/\s+/g, ' ').trim(),
         );
       }
+    }
+    // Datos generales del conjunto: los puede consultar cualquier residente o admin del conjunto.
+    if (conj) {
+      const usuarios = await this.firebase.liveValues<any>('mirror/usuarios').catch(() => [] as any[]);
+      const admin = contactoAdministracion(conj, usuarios);
+      const titularU =
+        u._rol === 'inquilino' && u.inquilino?.propietario
+          ? usuarios.find((x) => n(x?.usuario) === n(u.inquilino.propietario)) || u
+          : u;
+      const zonas = await this.firebase.liveValues<any>('mirror/zonas_comunes').catch(() => [] as any[]);
+      const cuota = u._rol === 'admin' ? Number(conj?.cuotaMonto) || 0 : Number(tarifaDeUsuario(conj, titularU).valor) || 0;
+      const dias = Number(conj?.diasGraciaPropietario);
+      c.infoConjunto = {
+        direccion: String(conj?.direccion || '').trim() || undefined,
+        // De la administración solo nombre y número de contacto.
+        administrador: admin.nombre,
+        contactoAdministracion: admin.telefono,
+        cuota: cuota || undefined,
+        diasGracia: Number.isFinite(dias) && dias > 0 ? dias : undefined,
+        zonas: zonas
+          .filter((z) => (n(z?.conjunto) === n(conjunto) || n(z?.conjunto) === n(conj?.id)) && z?.activo !== false)
+          .map(textoZona)
+          .filter(Boolean)
+          .slice(0, 15),
+      };
     }
     if (u._rol === 'admin') {
       const [pagos, deudores] = await Promise.all([
