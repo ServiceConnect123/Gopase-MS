@@ -2,6 +2,7 @@ import { destinosValidos, listaMetodos, tarifaDeUsuario } from '../cuota/cuota.r
 import { runFinanceChat, type ChatTurn, type OwnerRow } from './finance-chat.ai';
 import { claveCache, generarConIA, guardarCache, hoyColombia, leerCache, parsearJsonIA, reducirImagen } from '../ai/gemini';
 import { pagaCuota } from '../tenants/tenant-rules';
+import { pagosDelConjunto } from './pagos-conjunto.rules';
 import { Injectable, Logger } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
 import { PropertiesService } from '../properties/properties.service';
