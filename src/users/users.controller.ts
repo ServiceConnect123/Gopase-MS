@@ -128,7 +128,10 @@ export class UsersController {
       nuevoRol: (body as any)?.rol ?? (body as any)?.role,
       nuevoConjunto: (body as any)?.conjunto,
     });
-    return this.users.create(body);
+    // El usuario lo arma la app con el nombre: si fue de una cuenta eliminada,
+    // se crea con sufijo para no heredar sus pagos ni sus sesiones (OBS-26).
+    const conSesion = await this.usersInvite.usuariosConSesion().catch(() => new Set<string>());
+    return this.users.create(body, { unico: true, conSesion });
   }
 
   @ApiOperation({ summary: 'Editar usuario' })
