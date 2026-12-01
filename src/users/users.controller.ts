@@ -6,7 +6,8 @@ import { UsersInviteService } from './users-invite.service';
 import { Public } from '../auth/public.decorator';
 import { FirebaseService } from '../firebase/firebase.service';
 import { conjuntoPropioDelRequest } from '../auth/conjunto-scope';
-import { assertPuedeGestionar } from '../auth/user-admin.guard-helper';
+import { actorDelRequest, assertPuedeGestionar } from '../auth/user-admin.guard-helper';
+import { usuariosVisiblesPara } from './usuarios-visibles.rules';
 import { esPersonal, esSuperAdmin } from '../auth/user-admin.rules';
 
 /**
@@ -93,7 +94,9 @@ export class UsersController {
     const propio = await conjuntoPropioDelRequest(req, this.firebase);
     if (!conjunto && propio === '') return { success: true, data: [] };
     const data = await this.users.list(conjunto || propio || '');
-    return { success: true, data };
+    // Residentes y vigilante no reciben documento, correo, etc. de los demás (OBS-07).
+    const actor = await actorDelRequest(req, this.firebase);
+    return { success: true, data: usuariosVisiblesPara(actor, data) };
   }
 
   @ApiOperation({ summary: 'Crear usuario (RTDB + Firebase Auth)' })
