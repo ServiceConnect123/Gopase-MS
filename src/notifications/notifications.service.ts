@@ -291,6 +291,33 @@ export class NotificationsService implements OnModuleInit {
   }
 
   /**
+   * Encola mensajes ya armados, uno por destinatario (p. ej. el recordatorio de
+   * mora, distinto para cada deudor). Mismo envío con pausa que notifyDebtors.
+   */
+  async notifyMensajes(
+    payload: { conjunto?: string; destinatarios: Array<{ nombre: string; telefono: string; texto: string }> },
+    creadoPor = '',
+  ): Promise<{ ok: boolean; total: number; jobId?: string; duplicado?: boolean; message: string }> {
+    const lista = (payload?.destinatarios || []).filter((d) => d && d.telefono && String(d.texto || '').trim());
+    if (lista.length === 0) return { ok: true, total: 0, message: 'No hay deudores con teléfono para notificar.' };
+    const job = await this.queue.crear({
+      tipo: 'recordatorio',
+      conjunto: payload.conjunto || '',
+      creadoPor,
+      destinatarios: lista.map((d) => ({ nombre: d.nombre || '', telefono: d.telefono, texto: d.texto })),
+    });
+    return {
+      ok: true,
+      total: job.total,
+      jobId: job.id,
+      duplicado: job.duplicado,
+      message: job.duplicado
+        ? 'Este envío ya estaba en proceso; no se duplicó.'
+        : `Notificación en proceso: se enviarán ${job.total} mensajes con pausa entre cada uno.`,
+    };
+  }
+
+  /**
    * Encola la difusión de una NOTICIA (imagen opcional + texto como caption).
    * El texto soporta el placeholder {nombre}.
    */

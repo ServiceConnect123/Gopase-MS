@@ -39,6 +39,7 @@ import {
   textoDe,
 } from '../pagos-whatsapp/pagos-wsp.imagen';
 import { pareceAvisoDePago } from '../pagos-whatsapp/pagos-wsp.induccion';
+import { parsearMensajeLibre } from '../pagos-whatsapp/pagos-wsp.parser';
 
 /**
  * libsignal (dependencia de Baileys) imprime con console.error un stack completo
@@ -1068,15 +1069,22 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     const pn = String((msg.key as any)?.participantPn || (msg.key as any)?.senderPn || '');
     const telefono = (/@s\.whatsapp\.net$/.test(remitente) ? remitente : pn).split('@')[0].split(':')[0].replace(/\D/g, '');
 
-    if (!texto || !/#\s?pago\b/i.test(texto)) {
-      // Sin #pago no se descarga ni se procesa nada. De una foto solo se
-      // recuerda la referencia unos minutos, por si el #pago llega enseguida
-      // como texto aparte ("anterior").
-      if (imagen) this.fotosRecientes.recordar(session.key, chatJid, remitente, { ...msg, message: m });
-      // Inducción (si el conjunto la activó): foto o texto sobre un pago sin #pago.
-      const tipo = imagen ? 'imagen' : pareceAvisoDePago(texto) ? 'texto' : null;
-      if (tipo && this.manejadorSinPago) {
-        this.manejadorSinPago({ conjunto: cfg.conjunto, esGrupo, chatJid, responderA: remitente || chatJid, telefono, tipo }).catch((e) =>
+    const conMarca = !!texto && /#\s?pago\b/i.test(texto);
+    // Sin #pago: la FOTO se procesa igual (texto libre: "Pago admon parcela 16B
+    // diciembre"); el servicio de pagos solo registra comprobantes a la llave o
+    // cuentas del conjunto e ignora el resto. Un texto sin #pago que RESPONDE a
+    // una foto (p. ej. "Parcela 16B diciembre" tras pedir la unidad) también.
+    // Un texto suelto sin #pago no se procesa: solo la inducción, si está activa.
+    const traeDatos = (t: string) => {
+      const p = parsearMensajeLibre(t);
+      return !!p.unidad?.length || p.meses.length > 0;
+    };
+    // Solo si la respuesta trae datos del pago (unidad o mes): un "gracias" a la
+    // foto no se vuelve a procesar.
+    const citadaSinMarca = !conMarca && !imagen && !!texto && traeDatos(texto) ? imagenCitada(m, chatJid) : null;
+    if (!conMarca && !imagen && !citadaSinMarca) {
+      if (pareceAvisoDePago(texto) && this.manejadorSinPago) {
+        this.manejadorSinPago({ conjunto: cfg.conjunto, esGrupo, chatJid, responderA: remitente || chatJid, telefono, tipo: 'texto' }).catch((e) =>
           this.logger.warn(`[${session.key}] Inducción no enviada: ${e?.message}`),
         );
       }
@@ -1090,8 +1098,10 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     if (imagen) {
       fuente = { ...msg, message: m };
       imagenOrigen = 'adjunta';
-      this.fotosRecientes.tomar(session.key, chatJid, remitente); // ya no aplica
-    } else if ((fuente = imagenCitada(m, chatJid))) {
+      // Por si el #pago llega enseguida como texto aparte ("anterior").
+      if (!conMarca) this.fotosRecientes.recordar(session.key, chatJid, remitente, { ...msg, message: m });
+      else this.fotosRecientes.tomar(session.key, chatJid, remitente); // ya no aplica
+    } else if ((fuente = citadaSinMarca || imagenCitada(m, chatJid))) {
       imagenOrigen = 'citada';
     } else if ((fuente = this.fotosRecientes.tomar(session.key, chatJid, remitente))) {
       imagenOrigen = 'anterior';

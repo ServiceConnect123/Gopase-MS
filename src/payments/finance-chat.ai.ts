@@ -37,8 +37,12 @@ interface ChatContext {
   loadOwners: (conjunto: string, year: number) => Promise<OwnerRow[]>;
 }
 
-/** Modelos en orden de preferencia (alias estable primero). */
-const MODELS = (process.env.GEMINI_CHAT_MODELS || 'gemini-flash-latest,gemini-3.5-flash-lite')
+/**
+ * Modelos en orden de preferencia: la línea "flash-lite", la más económica de
+ * Gemini (antes empezaba por gemini-flash-latest, más caro). Se puede cambiar
+ * con GEMINI_CHAT_MODELS="a,b".
+ */
+const MODELS = (process.env.GEMINI_CHAT_MODELS || 'gemini-3.5-flash-lite,gemini-flash-lite-latest')
   .split(',')
   .map((m) => m.trim())
   .filter(Boolean);

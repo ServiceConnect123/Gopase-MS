@@ -2,6 +2,7 @@ import { destinosValidos, listaMetodos, tarifaDeUsuario } from '../cuota/cuota.r
 import { runFinanceChat, type ChatTurn, type OwnerRow } from './finance-chat.ai';
 import { claveCache, generarConIA, guardarCache, hoyColombia, leerCache, parsearJsonIA, reducirImagen } from '../ai/gemini';
 import { hoyISO, pagaCuota } from '../tenants/tenant-rules';
+import { armarRecordatorio, MesMora, mesesEnMora, PlantillasMora, variablesRecordatorio } from './recordatorio-mora.rules';
 import { pagosDelConjunto } from './pagos-conjunto.rules';
 import { Injectable, Logger } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
@@ -733,6 +734,62 @@ export class PaymentsService {
       dato_7: p.referencia ?? '',
       dato_8: (p as any).tipoRecaudo || 'Administración',
     };
+  }
+
+  /**
+   * Deudores con meses VENCIDOS en mora, cada uno con sus meses, su total y el
+   * mensaje de recordatorio ya armado (ver recordatorio-mora.rules). Se cuenta
+   * desde el último mes pagado (o por confirmar) hacia adelante, con la misma
+   * regla de meses que la lista de Pagos (no cuentan los anteriores al
+   * ingreso); el mes en curso no cuenta y el anterior tampoco durante los días
+   * de gracia del conjunto. Del año anterior solo cuentan los
+   * meses de quien ya tenía pagos registrados ese año (si no, todo el año
+   * saldría en mora para quien empezó a usar GoPase después).
+   */
+  async getDeudoresMora(
+    conjunto: string,
+    opts: { plantillas?: Partial<PlantillasMora>; hoy?: Date; onlyWithPhone?: boolean } = {},
+  ): Promise<Array<{ username: string; name: string; phone: string; unit: string; meses: MesMora[]; cantidad: number; cuota: number; total: number; mensaje: string; tipo: keyof PlantillasMora; variables: Record<string, string> }>> {
+    const hoy = opts.hoy || new Date();
+    const anio = hoy.getFullYear();
+    const [pagosAll, usuarios, conjuntos] = await Promise.all([
+      this.readCollection<Pago>('pagos'),
+      this.readCollection<Usuario>('usuarios'),
+      this.firebase.liveValues<any>('mirror/conjuntos').catch(() => [] as any[]),
+    ]);
+    const n = (x: unknown) => String(x ?? '').trim().toLowerCase();
+    const conj = conjuntos.find((c: any) => n(c?.nombre) === n(conjunto) || n(c?.id) === n(conjunto)) || null;
+    const diasGracia = Number(conj?.diasGraciaPropietario ?? 10);
+    const pagosAnio = this.filterPagosByYear(pagosAll, anio);
+    const pagosPrevio = this.filterPagosByYear(pagosAll, anio - 1);
+    const users = usuarios.filter((u) => pagaCuota(u) && (u.conjunto || '') === conjunto);
+
+    const out: Array<{ username: string; name: string; phone: string; unit: string; meses: MesMora[]; cantidad: number; cuota: number; total: number; mensaje: string; tipo: keyof PlantillasMora; variables: Record<string, string> }> = [];
+    for (const u of users) {
+      const phone = String(u.phone ?? '');
+      if (opts.onlyWithPhone !== false && phone.replace(/\D/g, '').length < 10) continue;
+      const codigos: Record<number, string> = { [anio]: this.monthCodes(pagosAnio, u, anio).months };
+      if (this.pagosDeUsuario(pagosPrevio, u.usuario).length) codigos[anio - 1] = this.monthCodes(pagosPrevio, u, anio - 1).months;
+      const meses = mesesEnMora(codigos, hoy, diasGracia);
+      if (!meses.length) continue;
+      const cuota = conj ? Number(tarifaDeUsuario(conj, u).valor) || 0 : 0;
+      out.push({
+        username: u.usuario,
+        name: u.nombre || u.usuario,
+        phone,
+        unit: u.parcela || '',
+        meses,
+        cantidad: meses.length,
+        cuota,
+        total: cuota * meses.length,
+        mensaje: armarRecordatorio({ usuario: u.usuario, nombre: u.nombre || '', meses, cuota, conjunto: conj?.nombre || conjunto, hoy, plantillas: opts.plantillas }),
+        // Para que la app muestre la vista previa con plantillas editadas.
+        ...variablesRecordatorio({ usuario: u.usuario, nombre: u.nombre || '', meses, cuota, conjunto: conj?.nombre || conjunto, hoy }),
+      });
+    }
+    // Primero quienes deben más.
+    out.sort((a, b) => b.cantidad - a.cantidad || a.name.localeCompare(b.name));
+    return out;
   }
 
   /** Deudores de un mes (sin pago confirmado) con teléfono, para recordatorios. */
@@ -2183,7 +2240,7 @@ export class PaymentsService {
     const prompt = `Fecha de hoy: ${hoy} (Colombia). Un comprobante con fecha igual o anterior a hoy es normal; no lo marques como sospechoso por el año.
 
 Eres un perito forense digital especializado en detectar fraude en comprobantes de pago bancarios (Nequi, Daviplata, Bancolombia, transferencias Bre-B en Colombia). Analiza esta imagen con rigor y responde SOLO en JSON exacto (sin markdown, sin backticks):
-{"esComprobante": true/false, "esAutentico": true/false, "tipoAlteracion": "ninguna|edicion|generada_ia|sospechosa", "nivelRiesgo": "bajo|medio|alto", "destinatarioCorrecto": true/false, "monto": numero, "motivo": "texto"}
+{"esComprobante": true/false, "esAutentico": true/false, "tipoAlteracion": "ninguna|edicion|generada_ia|sospechosa", "nivelRiesgo": "bajo|medio|alto", "destinatarioCorrecto": true/false, "monto": numero, "numeroOperacion": "texto", "concepto": "texto", "motivo": "texto"}
 
 Definiciones:
 1. esComprobante: true si la imagen es un comprobante/recibo de pago, transferencia bancaria o captura de transacción. false si es una foto normal, selfie, paisaje o documento no financiero.
@@ -2202,7 +2259,11 @@ Definiciones:
 
 6. monto: valor entero total pagado en pesos colombianos. En Colombia el punto es separador de miles y la coma decimales. Ej: "60.000,00"=60000, "$120.000"=120000, "1.200.000"=1200000. Solo el número entero sin puntos ni comas. Si no lo identificas, 0.
 
-7. motivo: explica en 1-2 frases concretas QUÉ señales viste (dónde y por qué). Si es auténtico, di "Sin señales de alteración".
+7. numeroOperacion: el número de operación, referencia, comprobante o aprobación de la transacción, tal como aparece (solo letras y números). "" si no lo hay.
+
+8. concepto: el texto de concepto, descripción o mensaje de la transferencia, tal como aparece (ej: "Mes Diciembre 2026"). "" si no lo hay.
+
+9. motivo: explica en 1-2 frases concretas QUÉ señales viste (dónde y por qué). Si es auténtico, di "Sin señales de alteración".
 
 Sé conservador: si NO hay evidencia real de manipulación, marca esAutentico=true y tipoAlteracion="ninguna". No inventes fraude donde no lo hay. Responde SOLO el JSON.`;
     const r = await generarConIA({
@@ -2228,6 +2289,8 @@ Sé conservador: si NO hay evidencia real de manipulación, marca esAutentico=tr
         tipoAlteracion: analysis.tipoAlteracion || (analysis.esAutentico ? 'ninguna' : 'sospechosa'),
         nivelRiesgo: analysis.nivelRiesgo || (analysis.esAutentico ? 'bajo' : 'medio'),
         destinatarioCorrecto: !!analysis.destinatarioCorrecto,
+        numeroOperacion: String(analysis.numeroOperacion ?? '').replace(/[^A-Za-z0-9]/g, '').slice(0, 64),
+        concepto: String(analysis.concepto ?? '').slice(0, 200),
         motivo: analysis.motivo || '',
         checkedDestinatario: !!cuentaEsperada,
         cuentaEsperada,
