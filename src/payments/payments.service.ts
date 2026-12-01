@@ -759,7 +759,6 @@ export class PaymentsService {
     ]);
     const n = (x: unknown) => String(x ?? '').trim().toLowerCase();
     const conj = conjuntos.find((c: any) => n(c?.nombre) === n(conjunto) || n(c?.id) === n(conjunto)) || null;
-    const diasGracia = Number(conj?.diasGraciaPropietario ?? 10);
     const pagosAnio = this.filterPagosByYear(pagosAll, anio);
     const pagosPrevio = this.filterPagosByYear(pagosAll, anio - 1);
     const users = usuarios.filter((u) => pagaCuota(u) && (u.conjunto || '') === conjunto);
@@ -770,7 +769,7 @@ export class PaymentsService {
       if (opts.onlyWithPhone !== false && phone.replace(/\D/g, '').length < 10) continue;
       const codigos: Record<number, string> = { [anio]: this.monthCodes(pagosAnio, u, anio).months };
       if (this.pagosDeUsuario(pagosPrevio, u.usuario).length) codigos[anio - 1] = this.monthCodes(pagosPrevio, u, anio - 1).months;
-      const meses = mesesEnMora(codigos, hoy, diasGracia);
+      const meses = mesesEnMora(codigos, hoy);
       if (!meses.length) continue;
       const cuota = conj ? Number(tarifaDeUsuario(conj, u).valor) || 0 : 0;
       out.push({

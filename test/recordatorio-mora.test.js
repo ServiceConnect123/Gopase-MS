@@ -6,36 +6,39 @@ const path = require('path');
 const dist = process.env.TEST_DIST || path.join(__dirname, '../dist');
 const R = require(path.join(dist, 'payments/recordatorio-mora.rules.js'));
 
-const hoy = new Date(2026, 11, 15); // 15 dic 2026 (fuera de la gracia)
+const hoy = new Date(2026, 11, 15); // 15 dic 2026
 const meses = (l) => l.map((m) => `${m.mes} ${m.anio}`);
 
-test('solo meses vencidos (m); ni el mes en curso, ni en revisión, ni los que no aplican', () => {
-  // ene-feb no aplica, mar pagado, abr por confirmar, may-nov en mora, dic disponible
-  const r = R.mesesEnMora({ 2026: 'nnpcmmmmmmmd' }, hoy, 10);
-  assert.deepStrictEqual(meses(r), ['Mayo 2026', 'Junio 2026', 'Julio 2026', 'Agosto 2026', 'Septiembre 2026', 'Octubre 2026', 'Noviembre 2026']);
+test('cuenta hasta el mes actual incluido; ni en revisión, ni los que no aplican, ni futuros', () => {
+  // ene-feb no aplica, mar pagado, abr por confirmar, may-nov en mora, dic disponible (mes actual)
+  const r = R.mesesEnMora({ 2026: 'nnpcmmmmmmmd' }, hoy);
+  assert.deepStrictEqual(meses(r), ['Mayo 2026', 'Junio 2026', 'Julio 2026', 'Agosto 2026', 'Septiembre 2026', 'Octubre 2026', 'Noviembre 2026', 'Diciembre 2026']);
+  // Los meses después del actual no se cobran.
+  assert.deepStrictEqual(meses(R.mesesEnMora({ 2026: 'ppppppppmddd' }, new Date(2026, 9, 3))), ['Septiembre 2026', 'Octubre 2026']);
 });
 
-test('desde el último mes pagado hacia adelante (los huecos anteriores no se cobran)', () => {
-  // ene-mar sin pagar, abr pagado, may-jul sin pagar, ago por confirmar, sep-nov sin pagar
-  const r = R.mesesEnMora({ 2026: 'mmmpmmmcmmmd' }, hoy, 10);
-  assert.deepStrictEqual(meses(r), ['Septiembre 2026', 'Octubre 2026', 'Noviembre 2026']);
+test('desde el último mes pagado hacia adelante', () => {
+  const r = R.mesesEnMora({ 2026: 'mmmpmmmcmmmd' }, hoy);
+  assert.deepStrictEqual(meses(r), ['Septiembre 2026', 'Octubre 2026', 'Noviembre 2026', 'Diciembre 2026']);
   // El último pago puede ser del año anterior.
-  const a = R.mesesEnMora({ 2025: 'mmmmmmmmmpmm', 2026: 'mmmppppppppd' }, hoy, 10);
-  assert.deepStrictEqual(meses(a), []);
-  const b = R.mesesEnMora({ 2025: 'pppppppppppm', 2026: 'mmmmmmmmmmmd' }, new Date(2026, 1, 20), 10);
-  assert.deepStrictEqual(meses(b), ['Diciembre 2025', 'Enero 2026']);
-  // Sin ningún pago: todos los meses vencidos.
-  assert.strictEqual(R.mesesEnMora({ 2026: 'mmmmmmmmmmmd' }, hoy, 10).length, 11);
+  const a = R.mesesEnMora({ 2025: 'mmmmmmmmmpmm', 2026: 'mmmppppppppd' }, hoy);
+  assert.deepStrictEqual(meses(a), ['Diciembre 2026']);
+  const b = R.mesesEnMora({ 2025: 'pppppppppppm', 2026: 'mddddddddddd' }, new Date(2026, 1, 20));
+  assert.deepStrictEqual(meses(b), ['Diciembre 2025', 'Enero 2026', 'Febrero 2026']);
+  // Sin ningún pago: todos los meses hasta el actual.
+  assert.strictEqual(R.mesesEnMora({ 2026: 'mmmmmmmmmmmd' }, hoy).length, 12);
+  // Al día hasta el mes actual: nada.
+  assert.deepStrictEqual(R.mesesEnMora({ 2026: 'pppppppppppp' }, hoy), []);
 });
 
-test('durante la gracia no cuenta el mes anterior', () => {
-  const r = R.mesesEnMora({ 2026: 'ppppppppppmm' }, new Date(2026, 11, 5), 10);
-  assert.deepStrictEqual(meses(r), []);
-  assert.deepStrictEqual(meses(R.mesesEnMora({ 2026: 'ppppppppppmm' }, new Date(2026, 11, 11), 10)), ['Noviembre 2026']);
+test('a comienzos de mes ya cuenta el mes actual (sin gracia)', () => {
+  // Caso de la captura: pagó hasta agosto; 1 dic -> septiembre a diciembre.
+  const r = R.mesesEnMora({ 2026: 'ppppppppmmdd' }, new Date(2026, 11, 1));
+  assert.deepStrictEqual(meses(r), ['Septiembre 2026', 'Octubre 2026', 'Noviembre 2026', 'Diciembre 2026']);
 });
 
 test('años anteriores y meses en palabras', () => {
-  const r = R.mesesEnMora({ 2025: 'ppppppppppmm', 2026: 'mddddddddddd' }, new Date(2026, 1, 20), 10);
+  const r = R.mesesEnMora({ 2025: 'ppppppppppmm', 2026: 'mddddddddddd' }, new Date(2026, 0, 20));
   assert.deepStrictEqual(meses(r), ['Noviembre 2025', 'Diciembre 2025', 'Enero 2026']);
   assert.strictEqual(R.textoMeses(r, 2026), 'noviembre 2025 a enero 2026');
   const m = (mes) => ({ mes, anio: 2026 });
