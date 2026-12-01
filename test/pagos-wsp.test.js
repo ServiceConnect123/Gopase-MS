@@ -219,35 +219,45 @@ test('inquilino habilitado: va a la cuenta del propietario con pagadoPor', async
   assert.deepStrictEqual([creados[0].usuario, creados[0].pagadoPor.usuario], ['alex97', 'laura']);
 });
 
-test('valor escrito distinto al leído y cuenta de destino equivocada: marcas para el admin', async () => {
-  const { svc, creados } = armar({ ia: { success: true, monto: 60000, analysis: { esAutentico: false, checkedDestinatario: true, destinatarioCorrecto: false } } });
+test('valor escrito distinto al leído y posible manipulación: marcas para el admin', async () => {
+  const { svc, creados } = armar({ ia: { success: true, monto: 60000, analysis: { esAutentico: false, checkedDestinatario: true, destinatarioCorrecto: true } } });
   const s = await svc.procesar(msg({ texto: '#pago nov 90000' }));
-  assert.match(creados[0].referencia, /\[AI:MANIPULACION,DESTINATARIO,MONTO\]$/);
-  assert.match(s.respuesta, /cuenta de destino/);
+  assert.match(creados[0].referencia, /\[AI:MANIPULACION,MONTO\]$/);
+  assert.match(s.respuesta, /no coincide con el del comprobante/);
 });
 
-test('sin valor escrito usa el leído por la IA; si la IA falla usa la cuota', async () => {
-  const a = armar({ ia: { success: true, monto: 120000, analysis: null } });
+test('comprobante a otra cuenta: no se registra (con #pago se explica)', async () => {
+  const { svc, creados, fb } = armar({ ia: { success: true, monto: 60000, analysis: { esAutentico: true, checkedDestinatario: true, destinatarioCorrecto: false } } });
+  const s = await svc.procesar(msg({ texto: '#pago nov' }));
+  assert.deepStrictEqual([s.estado, s.reaccion, creados.length], ['ignorado', '❓', 0]);
+  assert.match(s.respuesta, /no es a la llave o cuenta del conjunto/);
+  assert.strictEqual(fb.data.wsp_pagos.registros['villa mayra'].M1.motivo, 'destino_distinto');
+});
+
+test('sin valor escrito usa el leído por la IA', async () => {
+  const a = armar({ ia: { success: true, monto: 120000, analysis: { esAutentico: true, checkedDestinatario: true, destinatarioCorrecto: true } } });
   await a.svc.procesar(msg({ texto: '#pago' }));
   assert.deepStrictEqual(a.creados[0].periodos.map((p) => p.mes), ['Marzo', 'Abril']);
-  const b = armar({ ia: { success: false, iaNoDisponible: true } });
-  await b.svc.procesar(msg({ texto: '#pago' }));
-  assert.deepStrictEqual([b.creados[0].montoPerMonth, b.creados[0].periodos.length], ['60000', 1]);
 });
 
 test('la IA dice que no es un comprobante: no crea el pago y explica', async () => {
   const { svc, creados, fb } = armar({ ia: { success: true, monto: 0, analysis: { esComprobante: false, esAutentico: true, motivo: 'selfie' } } });
   const s = await svc.procesar(msg());
-  assert.deepStrictEqual([s.estado, s.reaccion, creados.length], ['rechazado', '❓', 0]);
+  assert.deepStrictEqual([s.estado, s.reaccion, creados.length], ['ignorado', '❓', 0]);
   assert.match(s.respuesta, /no parece un comprobante/);
   assert.match(fb.data.wsp_pagos.registros['villa mayra'].M1.motivo, /^no_es_comprobante/);
 });
 
-test('sin lectura de la IA: el pago queda marcado SIN_VALIDAR', async () => {
-  const { svc, creados } = armar({ ia: { success: false, iaNoDisponible: true } });
-  const s = await svc.procesar(msg());
-  assert.strictEqual(s.estado, 'registrado');
-  assert.match(creados[0].referencia, /\[AI:SIN_VALIDAR\]$/);
+test('sin lectura de la IA o sin cuenta del conjunto configurada: no se registra', async () => {
+  const a = armar({ ia: { success: false, iaNoDisponible: true } });
+  const s = await a.svc.procesar(msg());
+  assert.deepStrictEqual([s.estado, a.creados.length], ['ignorado', 0]);
+  assert.match(s.respuesta, /no pude leer el comprobante/i);
+  assert.strictEqual(a.fb.data.wsp_pagos.registros['villa mayra'].M1.motivo, 'sin_verificar');
+  const b = armar({ ia: { success: true, monto: 60000, analysis: { esAutentico: true, checkedDestinatario: false, destinatarioCorrecto: true } } });
+  const r = await b.svc.procesar(msg());
+  assert.deepStrictEqual([r.estado, b.creados.length], ['ignorado', 0]);
+  assert.match(r.respuesta, /llave Bre-B o cuenta de recaudo/);
 });
 
 test('documento en el grupo: registra pero sugiere usar usuario o teléfono', async () => {
@@ -329,4 +339,115 @@ test('lectura de WhatsApp: solo lo permitido; exceso a la cola; cola llena se an
   assert.strictEqual(w.descartesPendientes.get('villa mayra').n, 2);
   w.configurarLectura('Villa Mayra', { grupos: [], chats: false });
   assert.strictEqual(w.decisionLectura(session, nodo('123@g.us')), 'ignorar');
+});
+
+// ------------------------------------------------- grupo: texto libre y destino
+test('unidad escrita: parcela, casa, torre y apto; códigos comparables', () => {
+  assert.deepStrictEqual(P.parsearUnidad('Pago admon parcela 16B villa maira2'), ['16b']);
+  assert.deepStrictEqual(P.parsearUnidad('Parcela: 015'), ['15']);
+  assert.deepStrictEqual(P.parsearUnidad('torre 2 apto 301'), ['2', '301']);
+  assert.deepStrictEqual(P.parsearUnidad('Villa Maira 2 & 3'), []);
+  assert.strictEqual(P.mismaUnidad(['16b'], 'Parcela 16 B'), true);
+  assert.strictEqual(P.mismaUnidad(['2', '301'], 'Torre 2 301'), true);
+  assert.strictEqual(P.mismaUnidad(['16'], '16B'), false);
+  assert.strictEqual(P.mismaUnidad(['301'], 'Torre 2 301'), false);
+});
+
+test('mensaje libre (sin #pago): unidad, meses y valor; ignora nombres', () => {
+  const a = P.parsearMensajeLibre('Pago admon parcela 16B villa maira2 José Luis Romero mes de diciembre');
+  assert.deepStrictEqual([a.unidad, meses(a), a.valor, a.desconocidos], [['16b'], ['Diciembre'], undefined, []]);
+  const b = P.parsearMensajeLibre('Pago mes de Diciembre 2026 Alfredo Sanchez Parcela 15');
+  assert.deepStrictEqual([b.unidad, meses(b)], [['15'], ['Diciembre 2026']]);
+  const c = P.parsearMensajeLibre('casa 6 nov y dic $120.000');
+  assert.deepStrictEqual([c.unidad, meses(c), c.valor], [['6'], ['Noviembre', 'Diciembre'], 120000]);
+  // Con #pago la unidad tampoco se toma como usuario.
+  const d = P.parsearMensajePago('#pago parcela 16B dic');
+  assert.deepStrictEqual([d.identificador, d.unidad, meses(d), d.desconocidos], [undefined, ['16b'], ['Diciembre'], []]);
+});
+
+test('filtro de destino: solo comprobantes a la llave o cuentas del conjunto', () => {
+  const D = require(path.join(__dirname, '../dist/pagos-whatsapp/pagos-wsp.destino.js'));
+  const ok = { esComprobante: true, checkedDestinatario: true, destinatarioCorrecto: true };
+  assert.deepStrictEqual(D.filtroDestino(ok), { ok: true });
+  assert.strictEqual(D.filtroDestino(null).motivo, 'sin_verificar');
+  assert.match(D.filtroDestino({ ...ok, esComprobante: false, motivo: 'selfie' }).motivo, /^no_es_comprobante: selfie/);
+  assert.strictEqual(D.filtroDestino({ ...ok, checkedDestinatario: false }).motivo, 'sin_cuenta_configurada');
+  assert.strictEqual(D.filtroDestino({ ...ok, destinatarioCorrecto: false }).motivo, 'destino_distinto');
+});
+
+test('identifica por la unidad; desempata por teléfono o nombre; el inquilino que envía queda como pagador', () => {
+  const us = [
+    { usuario: 'jl', nombre: 'José Luis Romero', rol: 'propietario', phone: '3001111111', conjunto: 'Villa Maira', parcela: '16B' },
+    { usuario: 'al', nombre: 'Alfredo Sánchez', rol: 'propietario', phone: '3002222222', conjunto: 'Villa Maira', parcela: 'Parcela 15' },
+    { usuario: 'al2', nombre: 'Marta Ruiz', rol: 'propietario', phone: '3003333333', conjunto: 'Villa Maira', parcela: 'Parcela 15' },
+    { usuario: 'inq', nombre: 'Inquilino', rol: 'inquilino', phone: '3004444444', conjunto: 'Villa Maira', parcela: '16B', inquilino: { propietario: 'jl', pagaAdministracion: true, inicio: '2026-01-01', fin: '2099-12-31' } },
+    { usuario: 'viejo', nombre: 'Ex dueño', rol: 'desactivado', phone: '', conjunto: 'Villa Maira', parcela: '16B' },
+  ];
+  const id = (texto, tel) => M.identificarPagador({ usuarios: us, conjunto: 'Villa Maira', parseado: P.parsearMensajeLibre(texto), telefonoRemitente: tel, texto });
+  const a = id('Pago admon parcela 16B José Luis Romero diciembre', '573009999999');
+  assert.deepStrictEqual([a.ok, a.cuenta.usuario, a.via, a.confirmado, a.enviadoPorOtro], [true, 'jl', 'unidad', true, true]);
+  const b = id('parcela 16B dic', '573009999999');
+  assert.deepStrictEqual([b.ok, b.cuenta.usuario, b.confirmado], [true, 'jl', false]);
+  // Dos propietarios en la parcela 15: el nombre escrito desempata; sin nombre ni teléfono, ambiguo.
+  assert.strictEqual(id('Pago Diciembre Alfredo Sanchez Parcela 15', '').cuenta.usuario, 'al');
+  assert.strictEqual(id('Pago Diciembre parcela 15', '573003333333').cuenta.usuario, 'al2');
+  assert.deepStrictEqual(id('Pago Diciembre parcela 15', ''), { ok: false, motivo: 'ambiguo' });
+  // El inquilino habilitado que envía: la cuenta es la del propietario y él queda como quien pagó.
+  const c = id('parcela 16B dic', '573004444444');
+  assert.deepStrictEqual([c.cuenta.usuario, c.persona.usuario, c.pagadoPor.usuario, c.enviadoPorOtro], ['jl', 'inq', 'inq', false]);
+  assert.deepStrictEqual(id('parcela 99 dic', ''), { ok: false, motivo: 'unidad_no_encontrada' });
+});
+
+function armarGrupo(ia) {
+  const r = armar({ ia: ia || { success: true, monto: 60000, analysis: { esAutentico: true, checkedDestinatario: true, destinatarioCorrecto: true, numeroOperacion: '8439527303', concepto: 'Mes Diciembre 2026' } } });
+  r.fb.data.mirror.usuarios.j = { usuario: 'jl', nombre: 'José Luis Romero', rol: 'propietario', phone: '3001111111', conjunto: 'Villa Mayra', parcela: '16B' };
+  return r;
+}
+const libre = (o = {}) => msg({ texto: 'Pago admon parcela 16B villa maira2 José Luis Romero mes de diciembre', telefono: '573009999999', ...o });
+
+test('grupo, texto libre a la cuenta del conjunto: registra por la unidad', async () => {
+  const { svc, creados, fb } = armarGrupo();
+  const s = await svc.procesar(libre());
+  assert.deepStrictEqual([s.estado, s.reaccion], ['registrado', '✅']);
+  assert.deepStrictEqual([creados[0].usuario, creados[0].estado, creados[0].periodos], ['jl', 'Pendiente', [{ mes: 'Diciembre', anio: 2026 }]]);
+  assert.match(creados[0].referencia, /por unidad 16B · op 8439527303$/);
+  const reg = fb.data.wsp_pagos.registros['villa mayra'].M1;
+  assert.deepStrictEqual([reg.via, reg.numOp], ['unidad', '8439527303']);
+});
+
+test('grupo, texto libre a otra cuenta o una foto cualquiera: se ignora sin responder', async () => {
+  const a = armarGrupo({ success: true, monto: 60000, analysis: { esAutentico: true, checkedDestinatario: true, destinatarioCorrecto: false } });
+  const s = await a.svc.procesar(libre());
+  assert.deepStrictEqual([s.estado, s.respuesta, s.reaccion, a.creados.length], ['ignorado', undefined, undefined, 0]);
+  assert.strictEqual(a.fb.data.wsp_pagos.registros['villa mayra'].M1.motivo, 'destino_distinto');
+  const b = armarGrupo({ success: true, monto: 0, analysis: { esComprobante: false } });
+  const foto = await b.svc.procesar(libre({ texto: '' }));
+  assert.deepStrictEqual([foto.estado, foto.respuesta, b.creados.length], ['ignorado', undefined, 0]);
+  assert.strictEqual(b.fb.data.wsp_pagos, undefined); // una foto cualquiera no llena el historial
+  // En el chat privado sí se explica.
+  const c = armarGrupo({ success: true, monto: 60000, analysis: { esAutentico: true, checkedDestinatario: true, destinatarioCorrecto: false } });
+  const priv = await c.svc.procesar(libre({ esGrupo: false }));
+  assert.match(priv.respuesta, /no es a la llave o cuenta del conjunto/);
+});
+
+test('texto libre sin unidad ni teléfono conocido: pide la parcela y el mes', async () => {
+  const { svc, creados } = armarGrupo();
+  const s = await svc.procesar(libre({ texto: 'pago de diciembre' }));
+  assert.deepStrictEqual([s.estado, creados.length], ['rechazado', 0]);
+  assert.match(s.respuesta, /Recibimos tu comprobante de \$60\.000, pero no sé de qué unidad es/);
+});
+
+test('sin mes en el texto: se toma del concepto del comprobante', async () => {
+  const { svc, creados } = armarGrupo();
+  await svc.procesar(libre({ texto: 'pago parcela 16B' }));
+  assert.deepStrictEqual(creados[0].periodos, [{ mes: 'Diciembre', anio: 2026 }]);
+});
+
+test('mismo número de operación en otra captura: duplicado (en el grupo sin responder)', async () => {
+  const { svc, creados, fb } = armarGrupo();
+  await svc.procesar(libre());
+  fb.data.mirror.pagos = { p1: { id: 'p1', estado: 'Pendiente' } };
+  const s = await svc.procesar(libre({ id: 'M2', imagen: Buffer.from('otra-captura') }));
+  assert.deepStrictEqual([s.estado, s.respuesta, creados.length], ['duplicado', undefined, 1]);
+  assert.strictEqual(fb.data.wsp_pagos.registros['villa mayra'].M2.motivo, 'operacion_repetida');
 });
