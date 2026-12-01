@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { conPropietario, esInquilino, estadoInquilino, tieneCartera } from '../tenants/tenant-rules';
+import { conPropietario, esInquilino, estadoInquilino, pagaCuota } from '../tenants/tenant-rules';
 import { SheetsService } from '../sheets/sheets.service';
 import { PaymentsService } from '../payments/payments.service';
 
@@ -292,7 +292,7 @@ export class HomeService {
     // Filtrado por rol/conjunto. Se filtra por conjunto salvo en modo global
     // (superAdmin viendo "Todos"). Un superAdmin con conjunto elegido filtra
     // igual que un admin.
-    let filteredUsers = allUsers.filter((u) => tieneCartera(u.role));
+    let filteredUsers = allUsers.filter((u) => pagaCuota(u));
     if (!scopeGlobal) {
       filteredUsers = filteredUsers.filter((u) => (u.complex || '') === (complex || ''));
     }
