@@ -17,6 +17,7 @@ import {
   normConfig,
   validarSolicitud,
 } from './stay-rules';
+import { frontendUrl } from '../common/app-env';
 
 const MIRROR_ESTADIAS = 'mirror/estadias';
 const MIRROR_CONJUNTOS = 'mirror/conjuntos';
@@ -45,7 +46,7 @@ export class StaysService {
     config: ConfigService,
     @Optional() private readonly whatsapp?: WhatsappService,
   ) {
-    this.frontendUrl = config.get<string>('FRONTEND_URL', 'https://gopasehome.site').replace(/\/$/, '');
+    this.frontendUrl = frontendUrl(config.get<string>('FRONTEND_URL'));
   }
 
   private safeKey(raw: unknown): string {
