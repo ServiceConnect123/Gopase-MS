@@ -6,6 +6,7 @@ import { FirebaseService } from '../firebase/firebase.service';
 import { candidatosLogin } from '../users/login-acceso.rules';
 import { recoverPassword } from './password.util';
 import { validatePasswordPolicy } from './password-policy.util';
+import { mensajeCuentaDeshabilitada } from './login-bloqueo.rules';
 import { SessionTracker } from '../activity-audit/core/session-tracker';
 import { ActivityLogger } from '../activity-audit/core/activity-logger';
 import { SESSION_TRACKER, ACTIVITY_LOGGER } from '../activity-audit/integrations/nest/activity-audit.tokens';
@@ -196,12 +197,21 @@ export class AuthLoginService {
     //    correo distinto al sintético. Se prueba la contraseña en cada cuenta
     //    que coincide; la primera que la acepte es la suya.
     const intentos = await this.cuentasAlternas(user, email);
+    let deshabilitada = primero.code === 'USER_DISABLED' ? email : '';
     for (const c of intentos) {
       const r = await this.signIn(c.email, password);
       if (r.uid) {
         this.logger.log(`[login] acceso con ${c.motivo} → usuario=${r.uid}`);
         return this.buildUserResponse(r.uid, c.email);
       }
+      if (!deshabilitada && r.code === 'USER_DISABLED') deshabilitada = c.email;
+    }
+
+    // Cuenta deshabilitada (p. ej. inquilino con el acceso retirado): decir el
+    // motivo en vez de "Credenciales incorrectas" (OBS-31).
+    if (deshabilitada) {
+      this.logger.warn(`[login] cuenta deshabilitada email=${deshabilitada}`);
+      return { success: false, message: await this.mensajeDeshabilitada(deshabilitada) };
     }
 
     // Diagnóstico SIN exponer la contraseña: email construido, código de
@@ -210,6 +220,17 @@ export class AuthLoginService {
       `[login] rechazado email=${email} fbCode=${primero.code} passLen=${password.length} alternas=${intentos.length}`,
     );
     return { success: false, message: 'Credenciales incorrectas' };
+  }
+
+  /** Mensaje para la cuenta deshabilitada de `email` (según su perfil). */
+  private async mensajeDeshabilitada(email: string): Promise<string> {
+    try {
+      const rec = await this.firebase.auth().getUserByEmail(email);
+      const perfil = (await this.firebase.db().ref(`mirror/usuarios/${rec.uid}`).get()).val();
+      return mensajeCuentaDeshabilitada(perfil);
+    } catch {
+      return mensajeCuentaDeshabilitada(null);
+    }
   }
 
   /** signInWithPassword. uid si entra; code si Firebase lo rechaza; error si falla la red. */
