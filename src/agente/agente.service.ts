@@ -82,20 +82,33 @@ export class AgenteService implements OnModuleInit {
     const usuarios = await this.firebase.liveValues<any>('mirror/usuarios');
     const usuario = usuarioPorTelefono(usuarios, m.telefono);
     // Números desconocidos no se atienden. El superadmin es quien responde: tampoco.
-    if (!usuario || usuario._rol === 'superadmin') return;
-    if (await this.esSuperAdmin(m.telefono, usuarios)) return;
+    // Solo los últimos 4 dígitos en los logs (sin datos personales completos).
+    const quien = `${m.telefono ? '…' + String(m.telefono).slice(-4) : 'sin teléfono'} (${m.chatJid.endsWith('@lid') ? 'lid' : 'pn'})`;
+    if (!usuario) {
+      this.logger.log(`[agente] Ignorado ${quien}: número no registrado.`);
+      return;
+    }
+    if (usuario._rol === 'superadmin' || (await this.esSuperAdmin(m.telefono, usuarios))) {
+      this.logger.log(`[agente] Ignorado ${quien}: es superadmin (es quien atiende).`);
+      return;
+    }
+    this.logger.log(`[agente] Mensaje de ${quien}, rol ${usuario._rol}.`);
 
     const ck = this.chatKey(m.chatJid);
     const db = this.firebase.db();
     const pausa = Number((await db.ref(`${RAIZ}/pausas/${ck}`).get()).val() || 0);
     const texto = String(m.texto || '').trim();
     if (pausa > Date.now()) {
+      this.logger.log(`[agente] Chat en pausa (atiende una persona): no se responde.`);
       if (texto) await this.guardarTurnos(ck, [{ r: 'u', t: texto, ts: Date.now() }]);
       return;
     }
 
     const lim = this.limitador.registrar(ck);
-    if (lim === 'silencio') return;
+    if (lim === 'silencio') {
+      this.logger.log(`[agente] Límite de mensajes por hora alcanzado: no se responde.`);
+      return;
+    }
     if (lim === 'aviso') {
       await this.whatsapp.responderGlobal(m.chatJid, RESPUESTA_LIMITE);
       return;
