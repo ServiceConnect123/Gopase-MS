@@ -733,6 +733,8 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
         if (session.key === WhatsappService.DEFAULT_KEY && this.esChatPrivado(msg.key?.remoteJid)) {
           if (!msg.key?.fromMe && msg.message && this.manejadorAgente) {
             this.entregarAgente(msg).catch((e) => this.logger.warn(`[agente] Mensaje no procesado: ${e?.message}`));
+          } else if (!msg.key?.fromMe && !msg.message && this.manejadorAgente) {
+            this.logger.warn(`[agente] Mensaje privado que no se pudo descifrar (stub ${msg.messageStubType ?? '?'}).`);
           }
         }
         // Solo los mensajes PROPIOS: getMessage() los pide para reenviar la
@@ -988,7 +990,10 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     if (!m || !chatJid) return;
     const texto = textoDe(m);
     const tieneImagen = !!imagenDe(m);
-    if (!texto && !tieneImagen) return;
+    if (!texto && !tieneImagen) {
+      this.logger.log(`[agente] Mensaje privado sin texto ni imagen (${Object.keys(m)[0] || '?'}): se ignora.`);
+      return;
+    }
     const pn = String((msg.key as any)?.senderPn || (msg.key as any)?.participantPn || '');
     const telefono = (/@s\.whatsapp\.net$/.test(chatJid) ? chatJid : pn).split('@')[0].split(':')[0].replace(/\D/g, '');
     await this.manejadorAgente!({ chatJid, telefono, texto: texto || '', tieneImagen, nombre: String(msg.pushName || '') });
