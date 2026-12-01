@@ -15,6 +15,19 @@ test('solo meses vencidos (m); ni el mes en curso, ni en revisión, ni los que n
   assert.deepStrictEqual(meses(r), ['Mayo 2026', 'Junio 2026', 'Julio 2026', 'Agosto 2026', 'Septiembre 2026', 'Octubre 2026', 'Noviembre 2026']);
 });
 
+test('desde el último mes pagado hacia adelante (los huecos anteriores no se cobran)', () => {
+  // ene-mar sin pagar, abr pagado, may-jul sin pagar, ago por confirmar, sep-nov sin pagar
+  const r = R.mesesEnMora({ 2026: 'mmmpmmmcmmmd' }, hoy, 10);
+  assert.deepStrictEqual(meses(r), ['Septiembre 2026', 'Octubre 2026', 'Noviembre 2026']);
+  // El último pago puede ser del año anterior.
+  const a = R.mesesEnMora({ 2025: 'mmmmmmmmmpmm', 2026: 'mmmppppppppd' }, hoy, 10);
+  assert.deepStrictEqual(meses(a), []);
+  const b = R.mesesEnMora({ 2025: 'pppppppppppm', 2026: 'mmmmmmmmmmmd' }, new Date(2026, 1, 20), 10);
+  assert.deepStrictEqual(meses(b), ['Diciembre 2025', 'Enero 2026']);
+  // Sin ningún pago: todos los meses vencidos.
+  assert.strictEqual(R.mesesEnMora({ 2026: 'mmmmmmmmmmmd' }, hoy, 10).length, 11);
+});
+
 test('durante la gracia no cuenta el mes anterior', () => {
   const r = R.mesesEnMora({ 2026: 'ppppppppppmm' }, new Date(2026, 11, 5), 10);
   assert.deepStrictEqual(meses(r), []);
@@ -22,7 +35,7 @@ test('durante la gracia no cuenta el mes anterior', () => {
 });
 
 test('años anteriores y meses en palabras', () => {
-  const r = R.mesesEnMora({ 2025: 'ppppppppppmm', 2026: 'mppppppppppp' }, new Date(2026, 1, 20), 10);
+  const r = R.mesesEnMora({ 2025: 'ppppppppppmm', 2026: 'mddddddddddd' }, new Date(2026, 1, 20), 10);
   assert.deepStrictEqual(meses(r), ['Noviembre 2025', 'Diciembre 2025', 'Enero 2026']);
   assert.strictEqual(R.textoMeses(r, 2026), 'noviembre 2025 a enero 2026');
   const m = (mes) => ({ mes, anio: 2026 });

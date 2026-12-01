@@ -738,10 +738,11 @@ export class PaymentsService {
 
   /**
    * Deudores con meses VENCIDOS en mora, cada uno con sus meses, su total y el
-   * mensaje de recordatorio ya armado (ver recordatorio-mora.rules). Misma
-   * regla de meses que la lista de Pagos (no cuentan los en revisión ni los
-   * anteriores al ingreso); el mes en curso no cuenta y el anterior tampoco
-   * durante los días de gracia del conjunto. Del año anterior solo cuentan los
+   * mensaje de recordatorio ya armado (ver recordatorio-mora.rules). Se cuenta
+   * desde el último mes pagado (o por confirmar) hacia adelante, con la misma
+   * regla de meses que la lista de Pagos (no cuentan los anteriores al
+   * ingreso); el mes en curso no cuenta y el anterior tampoco durante los días
+   * de gracia del conjunto. Del año anterior solo cuentan los
    * meses de quien ya tenía pagos registrados ese año (si no, todo el año
    * saldría en mora para quien empezó a usar GoPase después).
    */
