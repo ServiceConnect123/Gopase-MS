@@ -87,3 +87,11 @@ test('caché: guarda y expira por clave', () => {
 test('fecha de hoy en Colombia', () => {
   assert.strictEqual(ia.hoyColombia(new Date('2026-11-23T03:00:00Z')), '22 de noviembre de 2026'); // 22:00 en Bogotá
 });
+
+test('reducirImagen deja pasar el PDF del comprobante como application/pdf', async () => {
+  const pdf = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n').toString('base64');
+  assert.strictEqual(ia.esPdfBase64(pdf), true);
+  assert.strictEqual(ia.esPdfBase64(Buffer.from('\xff\xd8\xff\xe0JFIF', 'latin1').toString('base64')), false);
+  const r = await ia.reducirImagen(pdf);
+  assert.deepStrictEqual(r, { data: pdf, mimeType: 'application/pdf' });
+});

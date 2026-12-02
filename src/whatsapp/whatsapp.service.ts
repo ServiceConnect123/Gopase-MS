@@ -34,7 +34,6 @@ import { CanalWsp, sesionesCandidatas } from './remitente.rules';
 
 export type { CanalWsp } from './remitente.rules';
 import {
-  FotosRecientes,
   MensajeConImagen,
   OrigenImagen,
   desenvolver,
@@ -238,7 +237,10 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
   private manejadorAgente: ((m: MensajeAgente) => Promise<void>) | null = null;
 
   /** Fotos sin #pago recientes (solo referencia, en memoria, 5 min) por si el #pago llega aparte. */
-  private readonly fotosRecientes = new FotosRecientes(Math.max(60_000, Number(process.env.WSP_FOTO_VENTANA_MS) || 5 * 60_000));
+  /** Comprobantes sin pie que esperan el texto del remitente (unidad, mes). */
+  private readonly comprobantesPendientes = new Map<string, { timer: ReturnType<typeof setTimeout>; procesar: (texto: string) => Promise<void> }>();
+  /** Cuánto espera un comprobante sin pie el texto que lo describe. */
+  static readonly ESPERA_TEXTO_MS = Math.max(5_000, Number(process.env.WSP_ESPERA_TEXTO_MS) || 45_000);
   private readonly contadorLectura = new Map<string, { inicio: number; n: number }>();
   /** Exceso de mensajes: se encolan y se leen a ritmo limitado (no se descartan). */
   private readonly colasLectura = new Map<string, { nodos: any[]; timer: NodeJS.Timeout | null }>();
@@ -1153,6 +1155,14 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Arma el MensajeEntrante (texto, remitente e imagen) y lo entrega al manejador. */
+  /**
+   * Comprobantes por WhatsApp: SOLO se leen fotos o PDF (comprobantes) y pasan a
+   * la IA. Un texto suelto no se procesa, salvo:
+   *  - el texto que el mismo remitente manda justo después de una foto/PDF sin
+   *    pie (p. ej. "Lote 59 diciembre"): se usa como descripción de ese archivo;
+   *  - la respuesta (cita) a un comprobante con la unidad o el mes.
+   * Un archivo sin pie espera unos segundos ese texto antes de procesarse.
+   */
   private async entregarEntrante(session: WhatsappSession, msg: any): Promise<void> {
     const cfg = this.lectura.get(session.key);
     const chatJid = String(msg.key?.remoteJid || '');
@@ -1162,76 +1172,91 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
 
     const m = desenvolver(msg.message);
     if (!m) return;
-    const imagen = imagenDe(m);
+    const archivo = imagenDe(m); // foto o PDF
     const texto = textoDe(m);
     const remitente = String((esGrupo ? msg.key?.participant : chatJid) || '');
-
     const pn = String((msg.key as any)?.participantPn || (msg.key as any)?.senderPn || '');
     const telefono = (/@s\.whatsapp\.net$/.test(remitente) ? remitente : pn).split('@')[0].split(':')[0].replace(/\D/g, '');
+    const base = { session, cfg, esGrupo, chatJid, remitente, telefono };
+    const kPend = `${session.key}|${chatJid}|${remitente}`;
 
-    const conMarca = !!texto && /#\s?pago\b/i.test(texto);
-    // Sin #pago: la FOTO se procesa igual (texto libre: "Pago admon parcela 16B
-    // diciembre"); el servicio de pagos solo registra comprobantes a la llave o
-    // cuentas del conjunto e ignora el resto. Un texto sin #pago que RESPONDE a
-    // una foto (p. ej. "Parcela 16B diciembre" tras pedir la unidad) también.
-    // Un texto suelto sin #pago no se procesa: solo la inducción, si está activa.
-    const traeDatos = (t: string) => {
-      const p = parsearMensajeLibre(t);
-      return !!p.unidad?.length || p.meses.length > 0;
-    };
-    // Solo si la respuesta trae datos del pago (unidad o mes): un "gracias" a la
-    // foto no se vuelve a procesar.
-    const citadaSinMarca = !conMarca && !imagen && !!texto && traeDatos(texto) ? imagenCitada(m, chatJid) : null;
-    if (!conMarca && !imagen && !citadaSinMarca) {
-      if (pareceAvisoDePago(texto) && this.manejadorSinPago) {
-        this.manejadorSinPago({ conjunto: cfg.conjunto, esGrupo, chatJid, responderA: remitente || chatJid, telefono, tipo: 'texto' }).catch((e) =>
-          this.logger.warn(`[${session.key}] Inducción no enviada: ${e?.message}`),
-        );
-      }
+    if (archivo) {
+      const fuente: MensajeConImagen = { ...msg, message: m };
+      // Otro archivo del mismo remitente: el que estaba esperando se procesa ya.
+      this.soltarPendiente(kPend);
+      if (texto) return this.procesarComprobante(base, fuente, 'adjunta', texto, msg);
+      const timer = setTimeout(() => {
+        const p = this.comprobantesPendientes.get(kPend);
+        if (!p) return;
+        this.comprobantesPendientes.delete(kPend);
+        p.procesar('').catch((e) => this.logger.warn(`[${session.key}] Comprobante no procesado: ${e?.message}`));
+      }, WhatsappService.ESPERA_TEXTO_MS);
+      (timer as any).unref?.();
+      this.comprobantesPendientes.set(kPend, { timer, procesar: (t: string) => this.procesarComprobante(base, fuente, 'adjunta', t, msg) });
       return;
     }
 
-    // Foto del comprobante: adjunta al #pago, citada por el #pago (respuesta) o
-    // la que el mismo remitente acaba de enviar en el chat.
-    let fuente: MensajeConImagen | null = null;
-    let imagenOrigen: OrigenImagen | undefined;
-    if (imagen) {
-      fuente = { ...msg, message: m };
-      imagenOrigen = 'adjunta';
-      // Por si el #pago llega enseguida como texto aparte ("anterior").
-      if (!conMarca) this.fotosRecientes.recordar(session.key, chatJid, remitente, { ...msg, message: m });
-      else this.fotosRecientes.tomar(session.key, chatJid, remitente); // ya no aplica
-    } else if ((fuente = citadaSinMarca || imagenCitada(m, chatJid))) {
-      imagenOrigen = 'citada';
-    } else if ((fuente = this.fotosRecientes.tomar(session.key, chatJid, remitente))) {
-      imagenOrigen = 'anterior';
+    if (!texto) return;
+    // Texto justo después de un comprobante sin pie: es su descripción.
+    const pend = this.comprobantesPendientes.get(kPend);
+    if (pend) {
+      clearTimeout(pend.timer);
+      this.comprobantesPendientes.delete(kPend);
+      return pend.procesar(texto);
     }
+    // Respuesta a un comprobante con la unidad o el mes (un "gracias" no cuenta).
+    const p = parsearMensajeLibre(texto);
+    const citada = p.unidad?.length || p.meses.length > 0 ? imagenCitada(m, chatJid) : null;
+    if (citada) return this.procesarComprobante(base, citada, 'citada', texto, msg);
 
+    // Texto suelto: no se procesa. Solo la inducción, si está activa.
+    if (pareceAvisoDePago(texto) && this.manejadorSinPago) {
+      this.manejadorSinPago({ conjunto: cfg.conjunto, esGrupo, chatJid, responderA: remitente || chatJid, telefono, tipo: 'texto' }).catch((e) =>
+        this.logger.warn(`[${session.key}] Inducción no enviada: ${e?.message}`),
+      );
+    }
+  }
+
+  /** Procesa ya el comprobante que esperaba texto (llegó otro archivo del mismo remitente). */
+  private soltarPendiente(k: string): void {
+    const p = this.comprobantesPendientes.get(k);
+    if (!p) return;
+    clearTimeout(p.timer);
+    this.comprobantesPendientes.delete(k);
+    p.procesar('').catch((e) => this.logger.warn(`[pagos-wsp] Comprobante no procesado: ${e?.message}`));
+  }
+
+  /** Descarga el comprobante (foto o PDF) y lo entrega al servicio de pagos. */
+  private async procesarComprobante(
+    b: { session: WhatsappSession; cfg: { conjunto: string }; esGrupo: boolean; chatJid: string; remitente: string; telefono: string },
+    fuente: MensajeConImagen,
+    origen: OrigenImagen,
+    texto: string,
+    msg: any,
+  ): Promise<void> {
     let buffer: Buffer | null = null;
-    if (fuente) {
-      try {
-        buffer = (await downloadMediaMessage(
-          fuente as any,
-          'buffer',
-          {},
-          { logger: pino({ level: 'silent' }) as any, reuploadRequest: session.sock!.updateMediaMessage },
-        )) as Buffer;
-      } catch (e: any) {
-        this.logger.warn(`[${session.key}] No se pudo descargar el comprobante (${imagenOrigen}): ${e?.message}`);
-      }
+    try {
+      buffer = (await downloadMediaMessage(
+        fuente as any,
+        'buffer',
+        {},
+        { logger: pino({ level: 'silent' }) as any, reuploadRequest: b.session.sock!.updateMediaMessage },
+      )) as Buffer;
+    } catch (e: any) {
+      this.logger.warn(`[${b.session.key}] No se pudo descargar el comprobante (${origen}): ${e?.message}`);
     }
     await this.manejadorEntrantes!({
-      conjunto: cfg.conjunto,
-      sesion: session.key,
+      conjunto: b.cfg.conjunto,
+      sesion: b.session.key,
       id: String(msg.key?.id || ''),
       clave: msg.key,
-      esGrupo,
-      chatJid,
-      responderA: remitente || chatJid,
-      telefono,
+      esGrupo: b.esGrupo,
+      chatJid: b.chatJid,
+      responderA: b.remitente || b.chatJid,
+      telefono: b.telefono,
       texto,
       imagen: buffer,
-      imagenOrigen: buffer ? imagenOrigen : undefined,
+      imagenOrigen: buffer ? origen : undefined,
     });
   }
 
