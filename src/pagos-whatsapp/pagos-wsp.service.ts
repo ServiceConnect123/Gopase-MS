@@ -157,6 +157,14 @@ export class PagosWspService implements OnModuleInit {
     return { ...CONFIG_VACIA, ...(v || {}) };
   }
 
+  /** Grupos del WhatsApp del conjunto, marcando el configurado. */
+  async gruposDelConjunto(conjunto: string) {
+    const r = await this.whatsapp.gruposDelNumero(conjunto);
+    if (!r.ok) return r;
+    const actual = (await this.getConfig(conjunto)).grupoJid;
+    return { ok: true as const, grupos: r.grupos.map((g) => ({ ...g, configurado: g.jid === actual })) };
+  }
+
   /** Guarda la configuración; si cambió el enlace del grupo, el número vinculado se une a él. */
   async guardarConfig(
     conjunto: string,
@@ -173,8 +181,18 @@ export class PagosWspService implements OnModuleInit {
       actualizadoPor: autor,
       actualizadoEn: new Date().toISOString(),
     };
+    // Grupo elegido de la lista de grupos del número (sin enlace): es lo más
+    // confiable, porque el enlace puede ser de otro grupo o de una comunidad.
+    const elegido = String(cambios.grupoJid ?? '').trim();
+    if (elegido) {
+      const r = await this.whatsapp.gruposDelNumero(conjunto);
+      if (!r.ok) return { success: false, message: r.message };
+      const g = r.grupos.find((x) => x.jid === elegido);
+      if (!g) return { success: false, message: 'El número del conjunto no está en ese grupo. Actualiza la lista y vuelve a elegirlo.' };
+      Object.assign(next, { grupoEnlace: '', grupoJid: g.jid, grupoNombre: g.nombre });
+    }
     const enlace = cambios.grupoEnlace !== undefined ? String(cambios.grupoEnlace || '').trim() : prev.grupoEnlace;
-    if (enlace !== prev.grupoEnlace || (enlace && !prev.grupoJid)) {
+    if (!elegido && (enlace !== prev.grupoEnlace || (enlace && !prev.grupoJid))) {
       if (!enlace) {
         Object.assign(next, { grupoEnlace: '', grupoJid: '', grupoNombre: '', grupo: false });
       } else {
