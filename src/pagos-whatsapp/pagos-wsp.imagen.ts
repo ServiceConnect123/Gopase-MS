@@ -34,11 +34,15 @@ export function desenvolver(m: any): any {
   return m || null;
 }
 
-/** Imagen del mensaje (foto o documento de tipo imagen), si la tiene. */
+/**
+ * Archivo de comprobante del mensaje: foto, o documento de tipo imagen o PDF.
+ * Cualquier otro adjunto (audio, video, sticker, Word…) no cuenta.
+ */
 export function imagenDe(m: any): any | null {
   if (!m) return null;
   if (m.imageMessage) return m.imageMessage;
-  return String(m.documentMessage?.mimetype || '').startsWith('image/') ? m.documentMessage : null;
+  const mime = String(m.documentMessage?.mimetype || '').toLowerCase();
+  return mime.startsWith('image/') || mime === 'application/pdf' ? m.documentMessage : null;
 }
 
 /** contextInfo del mensaje (en texto, foto o documento). */
