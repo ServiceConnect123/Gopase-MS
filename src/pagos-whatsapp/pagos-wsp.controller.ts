@@ -50,6 +50,7 @@ export class PagosWspController {
         grupo: { type: 'boolean' },
         chat: { type: 'boolean' },
         grupoEnlace: { type: 'string', description: 'https://chat.whatsapp.com/…' },
+        grupoJid: { type: 'string', description: 'Grupo elegido de GET /pagos-whatsapp/grupos (reemplaza al enlace)' },
         fondo: { type: 'string' },
         induccion: { type: 'boolean', description: 'Escribir al privado explicando el formato a quien envíe un pago sin #pago' },
         conjunto: { type: 'string', description: 'Solo superAdmin' },
@@ -65,11 +66,20 @@ export class PagosWspController {
         grupo: typeof body?.grupo === 'boolean' ? body.grupo : undefined,
         chat: typeof body?.chat === 'boolean' ? body.chat : undefined,
         grupoEnlace: typeof body?.grupoEnlace === 'string' ? body.grupoEnlace : undefined,
+        grupoJid: typeof body?.grupoJid === 'string' ? body.grupoJid : undefined,
         fondo: typeof body?.fondo === 'string' ? body.fondo : undefined,
         induccion: typeof body?.induccion === 'boolean' ? body.induccion : undefined,
       },
       String(req?.user?.sub || 'admin'),
     );
+  }
+
+  @ApiOperation({ summary: 'Grupos en los que está el WhatsApp del conjunto (para elegir el de pagos)' })
+  @Get('grupos')
+  async grupos(@Req() req: any, @Query('conjunto') conjunto?: string) {
+    const c = await this.conjuntoAdmin(req, conjunto);
+    const r = await this.pagosWsp.gruposDelConjunto(c);
+    return r.ok ? { success: true, grupos: r.grupos } : { success: false, message: r.message };
   }
 
   @ApiOperation({ summary: 'Últimos mensajes #pago procesados (registrados, rechazados, duplicados)' })

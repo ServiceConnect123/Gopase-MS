@@ -1266,6 +1266,27 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     return s && s.ready && s.sock ? s : null;
   }
 
+  /**
+   * Grupos en los que está el número vinculado del conjunto (nombre y número de
+   * participantes), para que la administración elija el de pagos sin depender
+   * de un enlace. Se excluyen las comunidades (solo agrupan grupos).
+   */
+  async gruposDelNumero(conjunto: string): Promise<{ ok: true; grupos: Array<{ jid: string; nombre: string; participantes: number }> } | { ok: false; message: string }> {
+    const session = this.sesionPropia(conjunto);
+    if (!session) return { ok: false, message: 'Vincula primero el WhatsApp del conjunto (Configuración > WhatsApp).' };
+    try {
+      const todos: Record<string, any> = (await (session.sock as any).groupFetchAllParticipating()) || {};
+      const grupos = Object.values(todos)
+        .filter((g: any) => g?.id && !g?.isCommunity)
+        .map((g: any) => ({ jid: String(g.id), nombre: String(g.subject || 'Grupo sin nombre'), participantes: Array.isArray(g.participants) ? g.participants.length : 0 }))
+        .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+      return { ok: true, grupos };
+    } catch (e: any) {
+      this.logger.warn(`[${session.key}] No se pudieron listar los grupos: ${e?.message}`);
+      return { ok: false, message: 'No se pudieron consultar los grupos del WhatsApp del conjunto. Intenta de nuevo.' };
+    }
+  }
+
   /** El número vinculado del conjunto se une a un grupo por su enlace de invitación. */
   async unirseAGrupo(conjunto: string, enlace: string): Promise<{ ok: true; jid: string; nombre: string } | { ok: false; message: string }> {
     const session = this.sesionPropia(conjunto);
