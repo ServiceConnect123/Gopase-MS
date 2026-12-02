@@ -146,8 +146,19 @@ export function parsearJsonIA<T = any>(texto: string): T | null {
 }
 
 /** Reduce una imagen base64 a máx. 1280 px en JPEG (menos cuota y más rápido). Si falla, devuelve la original. */
+/** ¿El base64 es un PDF? (empieza por "%PDF"). */
+export function esPdfBase64(base64: string): boolean {
+  try {
+    return Buffer.from(String(base64 || '').slice(0, 16), 'base64').toString('latin1').startsWith('%PDF');
+  } catch {
+    return false;
+  }
+}
+
 export async function reducirImagen(base64: string, max = 1280): Promise<{ data: string; mimeType: string }> {
   const data = base64.includes(',') ? base64.split(',').pop()! : base64;
+  // PDF (comprobante descargado del banco): Gemini lo lee directo, sin reducir.
+  if (esPdfBase64(data)) return { data, mimeType: 'application/pdf' };
   try {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const sharp = require('sharp');

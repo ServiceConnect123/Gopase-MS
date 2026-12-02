@@ -17,7 +17,10 @@ test('texto e imagen del mensaje, con envolturas', () => {
   assert.strictEqual(I.textoDe(m), '#pago nov');
   assert.strictEqual(I.textoDe({ conversation: '  hola ' }), 'hola');
   assert.strictEqual(I.imagenDe({ documentMessage: { mimetype: 'image/png' } }).mimetype, 'image/png');
-  assert.strictEqual(I.imagenDe({ documentMessage: { mimetype: 'application/pdf' } }), null);
+  // El PDF del comprobante (descargado del banco) también cuenta; otros documentos no.
+  assert.deepStrictEqual(I.imagenDe({ documentMessage: { mimetype: 'application/pdf' } }), { mimetype: 'application/pdf' });
+  assert.strictEqual(I.imagenDe({ documentMessage: { mimetype: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' } }), null);
+  assert.strictEqual(I.imagenDe({ audioMessage: {} }), null);
 });
 
 test('respuesta (cita) a la foto del comprobante', () => {
