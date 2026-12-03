@@ -1481,7 +1481,10 @@ export class PaymentsService {
         : (input.meses || []).map((mes) => ({ mes, anio: Number(input.year) }));
       const v = await this.validarPeriodos(input.usuario, pedidos, input.tipoRecaudo);
       if (!v.ok) return { success: false, ids: [], pagos: [], message: v.message };
-      conceptos = v.periodos.map((p) => `Administración ${p.mes} ${p.anio}`);
+      // El concepto lleva el nombre del fondo: «Administración Marzo 2026» o,
+      // en un recaudo extra, «Fondo de reserva Marzo 2026».
+      const fondoConcepto = String(input.tipoRecaudo || '').trim() || DEFAULT_FUND_NAME;
+      conceptos = v.periodos.map((p) => `${fondoConcepto} ${p.mes} ${p.anio}`);
     }
 
     for (const concepto of conceptos) {
