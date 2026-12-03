@@ -229,10 +229,10 @@ export class UsersController {
 
   @ApiOperation({ summary: 'Inicia el envío masivo de usuario y clave temporal por WhatsApp (admin). alcance: sin-sesion | todos' })
   @Post('send-credentials-bulk')
-  async envioMasivo(@Req() req: any, @Body() body: { conjunto?: string; alcance?: string }) {
+  async envioMasivo(@Req() req: any, @Body() body: { conjunto?: string; alcance?: string; link?: string }) {
     const c = await this.conjuntoAdmin(req, body?.conjunto);
     const alcance = body?.alcance === 'todos' ? 'todos' : 'sin-sesion';
-    return this.usersInvite.iniciarEnvioMasivo(c, alcance, this.actor(req));
+    return this.usersInvite.iniciarEnvioMasivo(c, alcance, this.actor(req), body?.link);
   }
 
   @ApiOperation({ summary: 'Solicitudes de registro por QR del conjunto (admin). estado=pendiente|aprobada|rechazada|todas' })

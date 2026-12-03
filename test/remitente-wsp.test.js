@@ -25,3 +25,8 @@ test('sin conjunto: solo el número de GoPase', () => {
   assert.deepStrictEqual(sesionesCandidatas('', 'conjunto'), [CLAVE_GOPASE]);
   assert.deepStrictEqual(sesionesCandidatas('', 'gopase'), [CLAVE_GOPASE]);
 });
+
+test('soloGopase: los envíos masivos de la plataforma salen solo por el número global', () => {
+  assert.deepStrictEqual(sesionesCandidatas('los robles', 'soloGopase'), [CLAVE_GOPASE]);
+  assert.deepStrictEqual(sesionesCandidatas('', 'soloGopase'), [CLAVE_GOPASE]);
+});

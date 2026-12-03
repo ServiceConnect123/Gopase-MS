@@ -43,3 +43,18 @@ export function envioEnCurso(estado: any, ahora = Date.now()): boolean {
   const inicio = Date.parse(String(estado.inicio || ''));
   return Number.isFinite(inicio) && ahora - inicio < 3 * 60 * 60 * 1000;
 }
+
+/** Link informativo opcional del envío masivo: http(s), sin espacios, máx. 300 caracteres. */
+export function linkInformativo(raw: unknown): { ok: true; link: string } | { ok: false; message: string } {
+  const v = String(raw ?? '').trim();
+  if (!v) return { ok: true, link: '' };
+  const conEsquema = /^https?:\/\//i.test(v) ? v : `https://${v}`;
+  if (conEsquema.length > 300 || /\s/.test(conEsquema)) return { ok: false, message: 'El link informativo no es válido.' };
+  try {
+    const u = new URL(conEsquema);
+    if (!['http:', 'https:'].includes(u.protocol) || !u.hostname.includes('.')) return { ok: false, message: 'El link informativo no es válido.' };
+    return { ok: true, link: u.toString() };
+  } catch {
+    return { ok: false, message: 'El link informativo no es válido.' };
+  }
+}

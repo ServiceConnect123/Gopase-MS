@@ -37,3 +37,11 @@ test('un envío en curso bloquea otro hasta 3 horas', () => {
   assert.ok(!R.envioEnCurso({ estado: 'enviando', inicio: '2026-12-03T10:00:00Z' }, ahora));
   assert.ok(!R.envioEnCurso({ estado: 'terminado', inicio: '2026-12-03T14:50:00Z' }, ahora));
 });
+
+test('link informativo: opcional, agrega https y rechaza lo inválido', () => {
+  assert.deepStrictEqual(R.linkInformativo(''), { ok: true, link: '' });
+  assert.strictEqual(R.linkInformativo('gopase.co/ayuda').link, 'https://gopase.co/ayuda');
+  assert.strictEqual(R.linkInformativo('https://youtu.be/abc').ok, true);
+  assert.strictEqual(R.linkInformativo('no es link').ok, false);
+  assert.strictEqual(R.linkInformativo('javascript:alert(1)').ok, false);
+});
