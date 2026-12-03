@@ -302,3 +302,82 @@ export class LimitadorMensajes {
     return lista.length === this.max + 1 ? 'aviso' : 'silencio';
   }
 }
+
+// ---------------------------------------------------------------------------
+// Salud del número global (alertas al superadmin)
+// ---------------------------------------------------------------------------
+
+/** Lo que el servicio de WhatsApp sabe del número global en este momento. */
+export interface SaludGlobal {
+  /** La sesión global está conectada a WhatsApp. */
+  conectado: boolean;
+  /** Último chat privado recibido (ms). Al arrancar, la hora de arranque. */
+  ultimoPrivado: number;
+  /** Momentos (ms) en que se cayó la conexión. */
+  caidas: number[];
+}
+
+/** Lo que ya se avisó, para no repetir alertas. */
+export interface EstadoAlertasSalud {
+  /** `ultimoPrivado` al momento del aviso de "sin mensajes" (0 = no avisado). */
+  sinMensajesDesde: number;
+  /** Hasta cuándo no se repite el aviso de reconexiones. */
+  silencioCaidasHasta: number;
+}
+
+export interface OpcionesSalud {
+  /** Horas sin chats privados para avisar (0 = desactivado). */
+  sinMensajesMs: number;
+  /** Caídas en una hora que disparan el aviso (0 = desactivado). */
+  maxCaidasHora: number;
+  /** Tiempo sin repetir el aviso de caídas. */
+  silencioCaidasMs: number;
+}
+
+export const ESTADO_SALUD_INICIAL: EstadoAlertasSalud = { sinMensajesDesde: 0, silencioCaidasHasta: 0 };
+
+const horas = (ms: number) => Math.round(ms / 3_600_000);
+
+/**
+ * Decide qué avisar al superadmin sobre el número global.
+ *  - "Sin mensajes": conectado pero sin chats privados hace `sinMensajesMs`.
+ *    Pasó el 2 dic 2026: el teléfono recibía los mensajes, pero el dispositivo
+ *    vinculado (el servidor) no, y nadie se enteró. Se avisa una sola vez y se
+ *    rearma cuando vuelve a llegar un mensaje.
+ *  - "Reconexiones": la conexión se cayó `maxCaidasHora` o más veces en la
+ *    última hora. Se calla `silencioCaidasMs` tras avisar.
+ */
+export function revisarSaludGlobal(
+  s: SaludGlobal,
+  estado: EstadoAlertasSalud,
+  ahora: number,
+  op: OpcionesSalud,
+): { avisos: string[]; estado: EstadoAlertasSalud } {
+  const avisos: string[] = [];
+  const nuevo = { ...estado };
+
+  // Llegó un mensaje después del aviso: se rearma.
+  if (nuevo.sinMensajesDesde && s.ultimoPrivado > nuevo.sinMensajesDesde) nuevo.sinMensajesDesde = 0;
+
+  if (op.sinMensajesMs > 0 && s.conectado && !nuevo.sinMensajesDesde && ahora - s.ultimoPrivado >= op.sinMensajesMs) {
+    nuevo.sinMensajesDesde = s.ultimoPrivado;
+    avisos.push(
+      `⚠️ *WhatsApp de GoPase*\n` +
+        `El número global está conectado, pero no ha recibido ningún chat privado en ${horas(ahora - s.ultimoPrivado)} h.\n\n` +
+        `Escríbele "Hola" desde otro número. Si el agente no responde, en el teléfono de GoPase ve a *Dispositivos vinculados*, ` +
+        `elimina el del servidor y vuelve a vincular el número desde GoPase.`,
+    );
+  }
+
+  const caidasHora = s.caidas.filter((t) => ahora - t <= 3_600_000).length;
+  if (op.maxCaidasHora > 0 && caidasHora >= op.maxCaidasHora && ahora >= nuevo.silencioCaidasHasta) {
+    nuevo.silencioCaidasHasta = ahora + op.silencioCaidasMs;
+    avisos.push(
+      `⚠️ *WhatsApp de GoPase*\n` +
+        `La conexión del número global se cayó ${caidasHora} veces en la última hora.\n\n` +
+        `Revisa que el teléfono de GoPase tenga internet y que en *Dispositivos vinculados* haya un solo dispositivo del servidor. ` +
+        `Si sigue, vuelve a vincular el número desde GoPase.`,
+    );
+  }
+  return { avisos, estado: nuevo };
+}

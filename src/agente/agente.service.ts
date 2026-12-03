@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
 import { PaymentsService } from '../payments/payments.service';
 import { PropertiesService } from '../properties/properties.service';
@@ -8,6 +8,8 @@ import { frontendUrl } from '../common/app-env';
 import { listaMetodos, metodosPublicos, tarifaDeUsuario } from '../cuota/cuota.rules';
 import {
   ContextoAgente,
+  ESTADO_SALUD_INICIAL,
+  EstadoAlertasSalud,
   LimitadorMensajes,
   MAX_HISTORIAL,
   PAUSA_HUMANO_MS,
@@ -19,6 +21,7 @@ import {
   leerRespuestaAgente,
   pideHumano,
   promptAgente,
+  revisarSaludGlobal,
   contactoAdministracion,
   proximoMesPorPagar,
   textoZona,
@@ -32,6 +35,12 @@ import {
 const RAIZ = 'agente';
 /** Espera para juntar varios mensajes seguidos del mismo chat en una sola respuesta. */
 const AGRUPAR_MS = 4000;
+/** Cada cuánto se revisa la salud del número global. */
+const REVISION_SALUD_MS = 15 * 60 * 1000;
+const numEnv = (v: unknown, def: number) => {
+  const n = Number(v);
+  return v !== undefined && String(v).trim() !== '' && Number.isFinite(n) && n >= 0 ? n : def;
+};
 
 /**
  * Agente de atención al cliente en el WhatsApp GLOBAL de GoPase (ver
@@ -39,10 +48,12 @@ const AGRUPAR_MS = 4000;
  * GOPASE_GEMINI_KEY si existe; si no, la clave de Gemini del conjunto del usuario.
  */
 @Injectable()
-export class AgenteService implements OnModuleInit {
+export class AgenteService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AgenteService.name);
   private readonly limitador = new LimitadorMensajes(20, 60 * 60 * 1000);
   private readonly pendientes = new Map<string, { textos: string[]; imagen: boolean; m: MensajeAgente; timer: ReturnType<typeof setTimeout> }>();
+  private saludTimer: NodeJS.Timeout | null = null;
+  private estadoSalud: EstadoAlertasSalud = { ...ESTADO_SALUD_INICIAL };
 
   constructor(
     private readonly firebase: FirebaseService,
@@ -57,6 +68,36 @@ export class AgenteService implements OnModuleInit {
       return;
     }
     this.whatsapp.alRecibirAgente((m) => this.recibir(m));
+    this.saludTimer = setInterval(() => {
+      this.revisarSalud().catch((e) => this.logger.warn(`[agente] Revisión de salud falló: ${e?.message}`));
+    }, REVISION_SALUD_MS);
+    this.saludTimer.unref?.();
+  }
+
+  onModuleDestroy() {
+    if (this.saludTimer) clearInterval(this.saludTimer);
+  }
+
+  /**
+   * Avisa al superadmin por WhatsApp si el número global dejó de recibir chats
+   * privados o se reconecta demasiado. Se configura con AGENTE_ALERTA_SIN_MENSAJES_H
+   * (horas, 0 = no avisar; por defecto 24) y AGENTE_ALERTA_CAIDAS_HORA (por defecto 6).
+   */
+  async revisarSalud(ahora = Date.now()): Promise<void> {
+    const salud = this.whatsapp.saludGlobal();
+    const r = revisarSaludGlobal(salud, this.estadoSalud, ahora, {
+      sinMensajesMs: numEnv(process.env.AGENTE_ALERTA_SIN_MENSAJES_H, 24) * 3_600_000,
+      maxCaidasHora: numEnv(process.env.AGENTE_ALERTA_CAIDAS_HORA, 6),
+      silencioCaidasMs: 3 * 3_600_000,
+    });
+    this.estadoSalud = r.estado;
+    if (!r.avisos.length) return;
+    const destinos = await this.telefonosSuperAdmin().catch(() => [] as string[]);
+    for (const aviso of r.avisos) {
+      this.logger.warn(`[agente] Alerta de salud del número global: ${aviso.split('\n')[1] || aviso}`);
+      for (const tel of destinos) await this.whatsapp.sendMessage(tel, aviso, null, 'gopase').catch(() => false);
+    }
+    if (!destinos.length) this.logger.warn('[agente] No hay teléfono de superadmin para la alerta de salud.');
   }
 
   private chatKey(jid: string) {
@@ -101,8 +142,11 @@ export class AgenteService implements OnModuleInit {
 
     const ck = this.chatKey(m.chatJid);
     const db = this.firebase.db();
-    const pausa = Number((await db.ref(`${RAIZ}/pausas/${ck}`).get()).val() || 0);
     const texto = String(m.texto || '').trim();
+    // El número del superadmin (quien recibe los casos) nunca queda en pausa:
+    // así puede probar el agente aunque su chat se haya pausado antes.
+    const esSuper = (await this.telefonosSuperAdmin(usuarios)).includes(ult10(m.telefono));
+    const pausa = esSuper ? 0 : Number((await db.ref(`${RAIZ}/pausas/${ck}`).get()).val() || 0);
     if (pausa > Date.now()) {
       this.logger.log(`[agente] Chat en pausa (atiende una persona): no se responde.`);
       if (texto) await this.guardarTurnos(ck, [{ r: 'u', t: texto, ts: Date.now() }]);
@@ -231,7 +275,7 @@ export class AgenteService implements OnModuleInit {
     const lista = usuarios || (await this.firebase.liveValues<any>('mirror/usuarios'));
     const deUsuarios = lista
       .filter((u) => String(u?.rol || '').toLowerCase().replace(/[\s_-]/g, '') === 'superadmin')
-      .map((u) => ult10(u?.phone))
+      .map((u) => ult10(u?.phone ?? u?.telefono))
       .filter((t) => t.length === 10);
     return [...new Set([...env, ...deUsuarios])];
   }
