@@ -230,9 +230,11 @@ export class UsersController {
   @ApiOperation({ summary: 'Inicia el envío masivo de usuario y clave temporal por WhatsApp (admin). alcance: sin-sesion | todos' })
   @Post('send-credentials-bulk')
   async envioMasivo(@Req() req: any, @Body() body: { conjunto?: string; alcance?: string; link?: string; links?: unknown }) {
-    const c = await this.conjuntoAdmin(req, body?.conjunto);
-    const alcance = body?.alcance === 'todos' ? 'todos' : 'sin-sesion';
-    return this.usersInvite.iniciarEnvioMasivo(c, alcance, this.actor(req), body?.links ?? body?.link);
+    await this.conjuntoAdmin(req, body?.conjunto);
+    // Desactivado: WhatsApp restringió el número global por envío masivo a
+    // chats nuevos. Los accesos se entregan uno a uno o cuando el residente
+    // escribe primero. (El código del envío se conserva en UsersInviteService.)
+    return { success: false, message: 'El envío masivo de accesos está desactivado. Envía los accesos uno por uno.' };
   }
 
   @ApiOperation({ summary: 'Solicitudes de registro por QR del conjunto (admin). estado=pendiente|aprobada|rechazada|todas' })
