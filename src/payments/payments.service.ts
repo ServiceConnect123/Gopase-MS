@@ -2020,10 +2020,23 @@ export class PaymentsService {
       .map(ref);
     const porUsuario = new Map(usuarios.map((u: any) => [norm(u.usuario), ref(u)]));
     let filasCuotas: any[] | undefined;
+    let esperado = 0;
     if (f.modalidad === 'obligatorio') {
       const r: any = resumenObligatorioConjunto(f, props, (usr) => this.pagosDeUsuario(pagosConjunto, usr), hoy);
       filasCuotas = r.filas;
+      esperado = Number(r.esperado) || 0;
     }
+    const dinero = (v: number) => '$' + String(Math.round(Number(v) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    const plan: any[] = Array.isArray(f.cuotas) ? f.cuotas : [];
+    const porUnidad = plan.reduce((s2, c) => s2 + (Number(c?.valor) || 0), 0);
+    const sugerido = Number(f.montoSugerido) || 0;
+    const descripcion =
+      f.modalidad === 'obligatorio'
+        ? `Obligatorio · ${plan.length} ${plan.length === 1 ? 'cuota' : 'cuotas'} · ${dinero(porUnidad)} por unidad`
+        : f.modalidad === 'voluntario'
+          ? `Voluntario${sugerido ? ` · aporte sugerido ${dinero(sugerido)} por unidad` : ''}`
+          : `Aporte libre${sugerido ? ` · sugerido ${dinero(sugerido)}` : ''}`;
+    const meta = f.modalidad === 'obligatorio' ? esperado : Number(f.metaAnual) || Number(f.metaMensual) || 0;
     const filas = aportesPorPropietario(props, delFondo, { filasCuotas, nombreDe: (u) => porUsuario.get(norm(u)) });
     const pagos = delFondo
       .map((p: any) => {
@@ -2038,7 +2051,7 @@ export class PaymentsService {
         };
       })
       .sort((a, b) => b.fecha.localeCompare(a.fecha));
-    return { fondo: String(f.nombre), modalidad: String(f.modalidad || 'libre'), meta: Number(f.metaMensual) || 0, hoy, filas, pagos };
+    return { fondo: String(f.nombre), modalidad: String(f.modalidad || 'libre'), meta, descripcion, hoy, filas, pagos };
   }
 
   async getRecaudosResumen(conjunto: string, isSuperAdmin = false) {
