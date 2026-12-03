@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { numeroEnv, pausaMasiva } from '../whatsapp/envio-limites.rules';
+import { enHorario, msHastaHorario } from './recordatorios.rules';
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomUUID } from 'crypto';
 import { FirebaseService } from '../firebase/firebase.service';
@@ -27,7 +28,7 @@ export interface JobItem {
   msgId?: string;
 }
 
-export type JobEstado = 'pendiente' | 'procesando' | 'completado' | 'expirado';
+export type JobEstado = 'pendiente' | 'programado' | 'procesando' | 'completado' | 'expirado';
 
 export interface WspJob {
   id: string;
@@ -43,6 +44,8 @@ export interface WspJob {
   enviados: number;
   fallidos: number;
   terminadoEn?: string;
+  /** Solo se envía de lunes a sábado de 8 a. m. a 7 p. m. (hora Colombia); fuera de eso, espera. */
+  soloEnHorario?: boolean;
   items: JobItem[];
 }
 
@@ -167,6 +170,7 @@ export class WspQueueService implements OnApplicationBootstrap {
     conjunto: string;
     creadoPor: string;
     imageUrl?: string;
+    soloEnHorario?: boolean;
     destinatarios: Array<{ nombre: string; telefono: string; texto: string }>;
   }): Promise<{ id: string; total: number; duplicado: boolean }> {
     // Un mismo teléfono solo recibe una vez por lote.
@@ -208,7 +212,8 @@ export class WspQueueService implements OnApplicationBootstrap {
       creadoEn: Date.now(),
       firma,
       ...(input.imageUrl ? { imageUrl: input.imageUrl } : {}),
-      estado: 'pendiente',
+      ...(input.soloEnHorario ? { soloEnHorario: true } : {}),
+      estado: input.soloEnHorario && !enHorario() ? 'programado' : 'pendiente',
       intentosConexion: 0,
       total: items.length,
       enviados: 0,
@@ -253,6 +258,13 @@ export class WspQueueService implements OnApplicationBootstrap {
             this.logger.error(`Cola: error procesando ${id}: ${e?.message}`);
             return 'reintentar' as const;
           });
+          if (resultado === 'esperar') {
+            // Fuera del horario permitido: se retoma en la próxima franja
+            // (revisando como máximo cada 30 min, por si el proceso se reinicia).
+            const espera = Math.min(30 * 60_000, Math.max(60_000, msHastaHorario()));
+            setTimeout(() => this.procesar(k), espera);
+            return;
+          }
           if (resultado === 'reintentar') {
             // WhatsApp no estaba listo: se reintenta en 1 min sin bloquear otros conjuntos.
             setTimeout(() => this.procesar(k), 60_000);
@@ -295,7 +307,7 @@ export class WspQueueService implements OnApplicationBootstrap {
    * Procesa un lote. Devuelve 'listo' (terminado o expirado) o 'reintentar'
    * (WhatsApp no disponible por ahora).
    */
-  private async procesarLote(id: string): Promise<'listo' | 'reintentar'> {
+  private async procesarLote(id: string): Promise<'listo' | 'reintentar' | 'esperar'> {
     const db = this.firebase.db();
     const ref = db.ref(`${COLA}/${id}`);
     const snap = await ref.get();
@@ -319,6 +331,12 @@ export class WspQueueService implements OnApplicationBootstrap {
       }
     }
 
+    // Recordatorios: solo en horario (lunes a sábado, 8 a. m. a 7 p. m.).
+    if (job.soloEnHorario && !enHorario()) {
+      if (job.estado !== 'programado') await ref.update({ estado: 'programado' });
+      return 'esperar';
+    }
+
     if (!(await this.esperarWhatsapp(job.conjunto))) {
       const intentos = (job.intentosConexion || 0) + 1;
       if (intentos >= MAX_INTENTOS_CONEXION) {
@@ -338,6 +356,11 @@ export class WspQueueService implements OnApplicationBootstrap {
       if (it.estado !== 'pendiente') continue;
       if (!primero) await this.sleep(this.pausa());
       primero = false;
+      // Si el lote cruza las 7 p. m., se pausa y sigue en la próxima franja.
+      if (job.soloEnHorario && !enHorario()) {
+        await ref.update({ estado: 'programado' });
+        return 'esperar';
+      }
 
       await ref.child(`items/${i}`).update({ estado: 'enviando' });
       const r: SendResult = job.imageUrl

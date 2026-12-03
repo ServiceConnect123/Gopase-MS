@@ -36,7 +36,7 @@ test('límites del número global son menores que los de un conjunto', () => {
   const g = L.limitesDeSesion('__default__', { ahora });
   const c = L.limitesDeSesion('conjunto ejemplo', { ahora });
   assert.deepStrictEqual(g, { topeDia: 60, topeMasivoDia: 25 });
-  assert.deepStrictEqual(c, { topeDia: 250, topeMasivoDia: 150 });
+  assert.deepStrictEqual(c, { topeDia: 250, topeMasivoDia: 50 });
   const gCalentando = L.limitesDeSesion('__default__', { ahora, calentarDesde: ahora - DIA });
   assert.deepStrictEqual(gCalentando, { topeDia: 12, topeMasivoDia: 5 });
 });

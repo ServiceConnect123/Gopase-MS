@@ -25,6 +25,7 @@ import {
   WspAccessGuard,
   WspRoles,
 } from '../auth/wsp-access.guard';
+import { DIAS_ENTRE_RECORDATORIOS, enHorario, planRecordatorios, textoProximaFranja } from './recordatorios.rules';
 
 class DebtorDto {
   @ApiProperty({ example: 'Juan Pérez' })
@@ -286,6 +287,57 @@ export class NotificationsController {
    * manda el cliente); el cliente solo puede ajustar las plantillas y elegir a
    * quiénes (usuarios).
    */
+  /**
+   * Arma el plan del recordatorio de mora: a quién se le envía hoy, a quién
+   * no (y por qué) y quiénes quedan para mañana por el cupo del número.
+   * Ver notifications/recordatorios.rules.
+   */
+  private async planMora(conjunto: string, body: { usuarios?: string[]; plantillas?: { uno?: string; dos?: string; acuerdo?: string } }) {
+    let deudores = await this.payments.getDeudoresMora(conjunto, { plantillas: body?.plantillas });
+    if (Array.isArray(body?.usuarios)) {
+      const elegidos = new Set(body.usuarios.map((u) => String(u).toLowerCase()));
+      deudores = deudores.filter((d) => elegidos.has(String(d.username).toLowerCase()));
+    }
+    const ctx = await this.payments.contextoRecordatorios(conjunto);
+    const cupo = await this.whatsapp.cupoHoy(conjunto, 'soloConjunto');
+    const plan = planRecordatorios(deudores, { ...ctx, cupo: cupo.disponibles });
+    const resumen = (d: { username: string; name: string }) => ({ username: d.username, name: d.name });
+    return {
+      plan,
+      vista: {
+        enviarHoy: plan.enviar.map(resumen),
+        omitidos: plan.omitidos,
+        manana: plan.manana.map(resumen),
+        cupo: { disponibles: cupo.disponibles, topeMasivoDia: cupo.topeMasivoDia },
+        enHorario: enHorario(),
+        proximaFranja: textoProximaFranja(),
+        diasEntreRecordatorios: DIAS_ENTRE_RECORDATORIOS,
+      },
+    };
+  }
+
+  @ApiOperation({ summary: 'Vista previa del recordatorio de mora: quién lo recibe hoy, quién no y por qué' })
+  @Post('notify-debtors-mora/preview')
+  @UseGuards(WspAccessGuard)
+  async previewDebtorsMora(@Req() req: any, @Body() body: { conjunto?: string; usuarios?: string[] }) {
+    const conjunto = String(body?.conjunto ?? '').trim();
+    if (!conjunto) throw new BadRequestException('Indica el conjunto.');
+    await assertConjuntoPermitido(req, this.firebase, conjunto);
+    const { vista } = await this.planMora(conjunto, { usuarios: body?.usuarios });
+    return { success: true, data: vista };
+  }
+
+  /**
+   * Recordatorio de mora: cada deudor recibe un mensaje con SUS meses vencidos
+   * y su total (1 mes, 2 meses, o 3+ con oferta de acuerdo de pago). Los
+   * destinatarios y los textos se calculan aquí con los datos reales (no los
+   * manda el cliente); el cliente solo puede ajustar las plantillas y elegir a
+   * quiénes (usuarios).
+   *
+   * Para cuidar el número del conjunto: máximo un recordatorio por deudor cada
+   * 7 días, nunca a quien tiene un pago por confirmar o un acuerdo al día, solo
+   * en horario (lun–sáb 8–19) y hasta el cupo masivo del día; el resto, mañana.
+   */
   @ApiOperation({ summary: 'Recordatorio de mora personalizado por deudor (meses, total y acuerdo de pago)' })
   @Post('notify-debtors-mora')
   @UseGuards(WspAccessGuard)
@@ -297,15 +349,37 @@ export class NotificationsController {
     if (!conjunto) throw new BadRequestException('Indica el conjunto.');
     await assertConjuntoPermitido(req, this.firebase, conjunto);
     this.exigirWhatsappDelConjunto(conjunto);
-    let deudores = await this.payments.getDeudoresMora(conjunto, { plantillas: body?.plantillas });
-    if (Array.isArray(body?.usuarios)) {
-      const elegidos = new Set(body.usuarios.map((u) => String(u).toLowerCase()));
-      deudores = deudores.filter((d) => elegidos.has(String(d.username).toLowerCase()));
-    }
-    return this.notifications.notifyMensajes(
-      { conjunto, destinatarios: deudores.map((d) => ({ nombre: d.name, telefono: d.phone, texto: d.mensaje })) },
+    const { plan, vista } = await this.planMora(conjunto, body);
+    const r = await this.notifications.notifyMensajes(
+      {
+        conjunto,
+        soloEnHorario: true,
+        destinatarios: plan.enviar.map((d) => ({ nombre: d.name, telefono: d.phone, texto: d.mensaje })),
+      },
       String(req.user?.sub || ''),
     );
+    if (r.total > 0 && !r.duplicado) {
+      await this.payments.marcarRecordados(conjunto, plan.enviar.map((d) => d.username), r.jobId).catch(() => undefined);
+    }
+    const partes: string[] = [];
+    if (r.total > 0) {
+      partes.push(
+        vista.enHorario
+          ? `Se enviarán ${r.total} recordatorio${r.total === 1 ? '' : 's'} con pausa entre cada uno.`
+          : `Fuera de horario: ${r.total} recordatorio${r.total === 1 ? '' : 's'} quedan programados para ${vista.proximaFranja}.`,
+      );
+    } else if (!r.duplicado) {
+      partes.push('Hoy no sale ningún recordatorio.');
+    }
+    if (vista.omitidos.length) partes.push(`${vista.omitidos.length} omitido${vista.omitidos.length === 1 ? '' : 's'}.`);
+    if (vista.manana.length) partes.push(`${vista.manana.length} quedan para mañana por el cupo diario del número.`);
+    return {
+      ...r,
+      message: r.duplicado ? r.message : partes.join(' '),
+      omitidos: vista.omitidos.length,
+      manana: vista.manana.length,
+      programado: !vista.enHorario && r.total > 0,
+    };
   }
 
   /**

@@ -30,7 +30,7 @@ export interface ContadorDia {
 /** Valores por defecto: conservadores para el número global de GoPase. */
 export const LIMITES_BASE = {
   gopase: { topeDia: 60, topeMasivoDia: 25 },
-  conjunto: { topeDia: 250, topeMasivoDia: 150 },
+  conjunto: { topeDia: 250, topeMasivoDia: 50 },
 };
 
 const DIA_MS = 24 * 60 * 60 * 1000;

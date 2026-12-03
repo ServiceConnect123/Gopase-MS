@@ -5,6 +5,7 @@ import { hoyISO, pagaCuota } from '../tenants/tenant-rules';
 import { armarRecordatorio, MesMora, mesesEnMora, PlantillasMora, variablesRecordatorio } from './recordatorio-mora.rules';
 import { inicioPorPagos, mesesConfirmadosAdmin } from './inicio-cobro.rules';
 import { pagosDelConjunto } from './pagos-conjunto.rules';
+import { acuerdoAlDia } from '../notifications/recordatorios.rules';
 import { cuotasDeUnidad, fondoAbierto, fondoDePago as fondoDelPago, LineaExtra, resumenObligatorio, resumenObligatorioConjunto, resumenVoluntario, UnidadRef, validarLineaExtra } from './cobros-extra.rules';
 import { aplicaAUnidad } from '../funds/funds.rules';
 import {
@@ -1380,6 +1381,62 @@ export class PaymentsService {
       traslados: trasladosLista,
       prestamosPendientes: pendientes,
     };
+  }
+
+  // ==================== RECORDATORIOS DE MORA: contexto ====================
+
+  private static readonly RECORDATORIOS_ROOT = 'recordatorios_mora';
+
+  /**
+   * Lo que se necesita para decidir a quién recordarle hoy (ver
+   * notifications/recordatorios.rules): último recordatorio de cada usuario,
+   * quién tiene un pago por confirmar y quién está al día con su acuerdo.
+   */
+  async contextoRecordatorios(conjunto: string): Promise<{
+    ultimos: Record<string, number>;
+    porConfirmar: Set<string>;
+    acuerdoAlDia: Set<string>;
+  }> {
+    const n = (x: unknown) => String(x ?? '').trim().toLowerCase();
+    const [pagosAll, usuarios, ultimosRaw, acuerdosRaw] = await Promise.all([
+      this.readCollection<Pago>('pagos'),
+      this.readCollection<Usuario>('usuarios'),
+      this.firebase.db().ref(`${PaymentsService.RECORDATORIOS_ROOT}/${this.safeKey(n(conjunto))}`).get().then((x) => x.val() || {}).catch(() => ({})),
+      this.firebase.db().ref('mirror/acuerdos').get().then((x) => x.val() || {}).catch(() => ({})),
+    ]);
+    const ultimos: Record<string, number> = {};
+    for (const [k, v] of Object.entries(ultimosRaw as Record<string, any>)) {
+      const usuario = n((v as any)?.usuario || k);
+      const at = Number((v as any)?.at ?? v);
+      if (usuario && Number.isFinite(at)) ultimos[usuario] = at;
+    }
+    const delConjunto = usuarios.filter((u) => n(u.conjunto) === n(conjunto));
+    const porConfirmar = new Set<string>();
+    for (const u of delConjunto) {
+      const pendiente = this.pagosDeUsuario(pagosAll, u.usuario).some((p: any) => {
+        const e = n(p.estado);
+        return e === 'pendiente' || e === 'parcial' || e === 'por confirmar' || e === 'en revisión' || e === 'en revision';
+      });
+      if (pendiente) porConfirmar.add(n(u.usuario));
+    }
+    const hoy = hoyISO();
+    const acuerdoAlDiaSet = new Set<string>();
+    for (const a of Object.values(acuerdosRaw as Record<string, any>)) {
+      if (n(a?.conjunto) !== n(conjunto)) continue;
+      if (acuerdoAlDia(a, hoy)) acuerdoAlDiaSet.add(n(a?.usuario));
+    }
+    return { ultimos, porConfirmar, acuerdoAlDia: acuerdoAlDiaSet };
+  }
+
+  /** Marca a quiénes se les acaba de encolar un recordatorio (para la regla de 7 días). */
+  async marcarRecordados(conjunto: string, usuarios: string[], jobId = ''): Promise<void> {
+    if (!usuarios.length) return;
+    const n = (x: unknown) => String(x ?? '').trim().toLowerCase();
+    const base = `${PaymentsService.RECORDATORIOS_ROOT}/${this.safeKey(n(conjunto))}`;
+    const at = Date.now();
+    const updates: Record<string, any> = {};
+    for (const u of usuarios) updates[`${base}/${this.safeKey(n(u))}`] = { usuario: n(u), at, jobId };
+    await this.firebase.db().ref().update(updates);
   }
 
   // ==================== TRASLADOS ENTRE CAJAS ====================

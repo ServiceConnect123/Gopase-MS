@@ -280,7 +280,12 @@ export class NotificationsService implements OnModuleInit {
    * mora, distinto para cada deudor). Mismo envío con pausa que notifyDebtors.
    */
   async notifyMensajes(
-    payload: { conjunto?: string; destinatarios: Array<{ nombre: string; telefono: string; texto: string }> },
+    payload: {
+      conjunto?: string;
+      destinatarios: Array<{ nombre: string; telefono: string; texto: string }>;
+      /** Solo lunes a sábado, 8 a. m. a 7 p. m.; fuera de eso queda programado. */
+      soloEnHorario?: boolean;
+    },
     creadoPor = '',
   ): Promise<{ ok: boolean; total: number; jobId?: string; duplicado?: boolean; message: string }> {
     const lista = (payload?.destinatarios || []).filter((d) => d && d.telefono && String(d.texto || '').trim());
@@ -289,6 +294,7 @@ export class NotificationsService implements OnModuleInit {
       tipo: 'recordatorio',
       conjunto: payload.conjunto || '',
       creadoPor,
+      ...(payload.soloEnHorario ? { soloEnHorario: true } : {}),
       destinatarios: lista.map((d) => ({ nombre: d.nombre || '', telefono: d.telefono, texto: d.texto })),
     });
     return {
