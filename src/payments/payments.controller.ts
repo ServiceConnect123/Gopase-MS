@@ -364,6 +364,60 @@ export class PaymentsController {
     return { success: true, ...data };
   }
 
+  /** Traslados y préstamos entre cajas: solo la administración del conjunto (o superAdmin). */
+  private async assertAdminDeConjunto(req: any, conjunto: string): Promise<void> {
+    if (!req?.user) return;
+    const rol = String(req.user.rol || '').toLowerCase();
+    if (rol !== 'admin' && rol !== 'superadmin') {
+      throw new ForbiddenException('Solo la administración puede mover dinero entre cajas.');
+    }
+    await assertConjuntoPermitido(req, this.firebase, conjunto);
+  }
+
+  @ApiOperation({
+    summary: 'Trasladar dinero entre cajas (o prestar)',
+    description:
+      'Movimiento interno: no es ingreso ni gasto. Valida saldo del origen, cajas distintas y, ' +
+      'si el origen es de uso restringido, que traiga soporte (acta). Se guarda como reporte tipo "Traslado".',
+  })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        conjunto: { type: 'string' },
+        desde: { type: 'string', description: 'Fondo de origen ("Administración" = caja general)' },
+        hacia: { type: 'string', description: 'Fondo de destino' },
+        monto: { type: 'number' },
+        motivo: { type: 'string' },
+        fecha: { type: 'string', description: 'YYYY-MM-DD (por defecto hoy)' },
+        soporte: { type: 'string', description: 'URL del acta' },
+        prestamo: { type: 'boolean' },
+        fechaDevolucion: { type: 'string', description: 'YYYY-MM-DD, obligatorio si es préstamo' },
+        entreCuentas: { type: 'boolean', description: 'true si el dinero se movió entre cuentas bancarias' },
+      },
+      required: ['conjunto', 'desde', 'hacia', 'monto', 'motivo'],
+    },
+  })
+  @Post('traslado')
+  async traslado(@Req() req: any, @Body() body: any) {
+    const conjunto = String(body?.conjunto || '').trim();
+    await this.assertAdminDeConjunto(req, conjunto);
+    return this.payments.createTraslado({
+      ...body,
+      conjunto,
+      usuario: String(req?.user?.sub || body?.usuario || ''),
+    });
+  }
+
+  @ApiOperation({ summary: 'Devolver un préstamo entre cajas (crea el traslado de reverso)' })
+  @ApiBody({ schema: { type: 'object', properties: { conjunto: { type: 'string' } }, required: ['conjunto'] } })
+  @Post('traslado/:id/devolver')
+  async devolverPrestamo(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    const conjunto = String(body?.conjunto || '').trim();
+    await this.assertAdminDeConjunto(req, conjunto);
+    return this.payments.devolverPrestamo(conjunto, id, String(req?.user?.sub || body?.usuario || ''));
+  }
+
   @ApiOperation({
     summary: 'Marca/desmarca un pago como duplicado validado (no vuelve al reporte)',
   })

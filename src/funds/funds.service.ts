@@ -10,7 +10,7 @@ import { FirebaseService } from '../firebase/firebase.service';
  *
  * Campos:
  *   id, conjunto, nombre, esDefault(bool), visibleParaPropietario(bool),
- *   metaMensual(number)
+ *   metaMensual(number), cajaPropia(bool), cuentaRecaudo, usoRestringido(bool)
  */
 const MIRROR_FUNDS = 'mirror/tipos_recaudo';
 
@@ -49,6 +49,9 @@ export class FundsService {
       // Cuenta/llave de recaudo propia de este fondo (Bre-B o nº de cuenta). Si
       // está vacía, se usa la llave Bre-B del conjunto. Texto libre.
       cuentaRecaudo: String(dto.cuentaRecaudo ?? '').trim(),
+      // Uso restringido (solo cajas propias, p. ej. fondo de reserva): cada gasto
+      // o traslado que sale de esta caja pide motivo y soporte (acta).
+      usoRestringido: !esDefault && dto.cajaPropia === true && dto.usoRestringido === true,
       _fbWrite: true,
     };
   }
@@ -96,6 +99,7 @@ export class FundsService {
           // Normaliza para fondos antiguos sin el campo. El default nunca es caja propia.
           cajaPropia: rest.esDefault === true ? false : rest.cajaPropia === true,
           cuentaRecaudo: String(rest.cuentaRecaudo ?? '').trim(),
+          usoRestringido: rest.esDefault !== true && rest.cajaPropia === true && rest.usoRestringido === true,
         };
       })
       // Default primero, luego por nombre.
@@ -141,6 +145,7 @@ export class FundsService {
       // cajaPropia solo aplica a fondos NO default (Administración = caja general).
       if (dto.cajaPropia !== undefined && prev.esDefault !== true) patch.cajaPropia = dto.cajaPropia === true;
       if (dto.cuentaRecaudo !== undefined) patch.cuentaRecaudo = String(dto.cuentaRecaudo ?? '').trim();
+      if (dto.usoRestringido !== undefined && prev.esDefault !== true) patch.usoRestringido = dto.usoRestringido === true;
       await ref.update(patch);
       return { success: true, message: 'Tipo de recaudo actualizado.' };
     } catch (err: any) {

@@ -48,6 +48,19 @@ export class ReportsService {
       categoria: normalizarCategoria(dto.categoria),
       proveedor: String(dto.proveedor ?? '').trim().slice(0, 120),
       soporte: String(dto.soporte ?? '').trim(),
+      // Traslados entre cajas (tipo "Traslado"): fondo = caja de origen,
+      // fondoDestino = caja de destino. Préstamo: se debe devolver.
+      ...(String(dto.tipo ?? '') === 'Traslado'
+        ? {
+            fondoDestino: String(dto.fondoDestino ?? '').trim(),
+            prestamo: dto.prestamo === true,
+            fechaDevolucion: String(dto.fechaDevolucion ?? '').trim(),
+            devuelto: dto.devuelto === true,
+            devueltoCon: String(dto.devueltoCon ?? '').trim(),
+            devuelveA: String(dto.devuelveA ?? '').trim(),
+            entreCuentas: dto.entreCuentas === true,
+          }
+        : {}),
       _fbWrite: true,
     };
   }
@@ -109,7 +122,7 @@ export class ReportsService {
     try {
       // Merge por campo presente (updateReport suele tocar solo el estado).
       const patch: Record<string, any> = { _fbWrite: true };
-      ['titulo', 'fecha', 'usuario', 'descripcion', 'conjunto', 'tipo', 'ubicacion', 'estado', 'fondo', 'proveedor', 'soporte'].forEach((f) => {
+      ['titulo', 'fecha', 'usuario', 'descripcion', 'conjunto', 'tipo', 'ubicacion', 'estado', 'fondo', 'proveedor', 'soporte', 'devuelto', 'devueltoCon'].forEach((f) => {
         const v = dto[f] ?? (f === 'usuario' ? dto.autor : undefined);
         if (v !== undefined) patch[f] = v;
       });

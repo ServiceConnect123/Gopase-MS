@@ -5,6 +5,17 @@ import { hoyISO, pagaCuota } from '../tenants/tenant-rules';
 import { armarRecordatorio, MesMora, mesesEnMora, PlantillasMora, variablesRecordatorio } from './recordatorio-mora.rules';
 import { inicioPorPagos, mesesConfirmadosAdmin } from './inicio-cobro.rules';
 import { pagosDelConjunto } from './pagos-conjunto.rules';
+import {
+  CAJA_GENERAL,
+  cajaDeFondo,
+  deltasTraslado,
+  esTraslado,
+  montoDe,
+  prestamosPendientes,
+  reversoDePrestamo,
+  TIPO_TRASLADO,
+  validarTraslado,
+} from './cajas.rules';
 import { Injectable, Logger } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
 import { PropertiesService } from '../properties/properties.service';
@@ -114,7 +125,8 @@ export interface FinanceMonth {
   income: number;     // cuotas confirmadas del mes + ingresos extra del mes
   expenses: number;   // gastos del mes
   ajuste: number;     // ajustes de cuadre del mes (+/-)
-  balance: number;    // income - expenses + ajuste
+  traslado: number;   // traslados netos con cajas propias (+ entra / − sale). No es ingreso ni gasto.
+  balance: number;    // income - expenses + ajuste (sin traslados)
   recaudoPercent: number;
   saldoCaja: number;  // acumulado, arrancando desde el saldo inicial (arrastre)
 }
@@ -141,6 +153,8 @@ export interface FinanceSummary {
     totalExpenses: number;
     totalAjuste: number;
     totalBalance: number;
+    /** Traslados netos de la caja general en el año (no es ingreso ni gasto). */
+    totalTraslado: number;
     saldoCaja: number;
   };
   /** Saldo acumulado de años anteriores (arrastre). */
@@ -158,6 +172,8 @@ export interface FinanceSummary {
     metaAnual: number;
     recaudado: number;
     gastado: number;
+    /** Traslados netos del año por fondo (+ recibió / − entregó). */
+    trasladado: number;
     neto: number;
   }>;
   /**
@@ -171,8 +187,27 @@ export interface FinanceSummary {
     ingresos: number;
     gastos: number;
     ajuste: number;
+    /** Traslados netos del año (+ recibió / − entregó). */
+    traslados: number;
+    usoRestringido: boolean;
     saldoCaja: number;
   }>;
+  /** Traslados entre cajas del año (más recientes primero). */
+  traslados: Array<{
+    id: string;
+    fecha: string;
+    desde: string;
+    hacia: string;
+    monto: number;
+    motivo: string;
+    prestamo: boolean;
+    devuelto: boolean;
+    fechaDevolucion: string;
+    devuelveA: string;
+    soporte: string;
+  }>;
+  /** Préstamos entre cajas sin devolver (de cualquier año). */
+  prestamosPendientes: Array<{ id: string; fecha: string; desde: string; hacia: string; monto: number; fechaDevolucion: string; motivo: string }>;
 }
 
 @Injectable()
@@ -940,6 +975,8 @@ export class PaymentsService {
     const gastos = reportes.filter((r) => (r.tipo || r.dato_7) === 'Gasto');
     const extra = reportes.filter((r) => (r.tipo || r.dato_7) === 'Ingreso Extra');
     const ajustes = reportes.filter((r) => (r.tipo || r.dato_7) === 'Ajuste Caja');
+    // Traslados entre cajas: no son ingreso ni gasto, solo mueven saldo.
+    const traslados = reportes.filter(esTraslado);
     const montoReporte = (r: any) => parseFloat(String(r.ubicacion ?? r.dato_8 ?? 0)) || 0;
     const fechaReporte = (r: any) => String(r.fecha ?? r.dato_3 ?? '');
 
@@ -968,6 +1005,8 @@ export class PaymentsService {
     const esCajaPropiaFondo = (name: string) => cajaPropiaNames.has(name);
     // Un movimiento cuenta para la caja GENERAL si su fondo NO es caja propia.
     const pagoEsGeneral = (p: any) => !esCajaPropiaFondo(fondoDePago(p));
+    // Efecto de un traslado sobre la caja general (+ entra / − sale / 0).
+    const deltaGeneral = (r: any) => deltasTraslado(r, cajaPropiaNames)[CAJA_GENERAL] || 0;
     const reporteEsGeneral = (r: any) => !esCajaPropiaFondo(fondoDeReporte(r));
 
     // totalUsers = propietarios (criterio del cliente), del conjunto si aplica.
@@ -996,7 +1035,14 @@ export class PaymentsService {
           return y != null && y < year;
         })
         .reduce((s, r) => s + montoReporte(r), 0);
-    const saldoInicial = sumPrevPagos + sumPrev(extraGeneral) + sumPrev(ajustesGeneral) - sumPrev(gastosGeneral);
+    const trasladosPrevGeneral = traslados
+      .filter((r) => {
+        const y = this.extractYear(fechaReporte(r));
+        return y != null && y < year;
+      })
+      .reduce((s, r) => s + deltaGeneral(r), 0);
+    const saldoInicial =
+      sumPrevPagos + sumPrev(extraGeneral) + sumPrev(ajustesGeneral) - sumPrev(gastosGeneral) + trasladosPrevGeneral;
 
     // --- Pagos/reportes del año seleccionado (caja general) ---
     const pagosYear = pagosGeneral.filter((p) => this.esDelAnio(p, year));
@@ -1005,6 +1051,7 @@ export class PaymentsService {
     const gastosYear = inYear(gastosGeneral);
     const extraYear = inYear(extraGeneral);
     const ajustesYear = inYear(ajustesGeneral);
+    const trasladosYear = inYear(traslados);
 
     // --- Desglose mensual ---
     const monthlyData: FinanceMonth[] = MONTHS.map((monthFull, idx) => {
@@ -1027,6 +1074,10 @@ export class PaymentsService {
         .filter((r) => this.monthOfFecha(fechaReporte(r)) === idx)
         .reduce((s, r) => s + montoReporte(r), 0);
 
+      const monthTraslado = trasladosYear
+        .filter((r) => this.monthOfFecha(fechaReporte(r)) === idx)
+        .reduce((s, r) => s + deltaGeneral(r), 0);
+
       const income = monthIncomeCuotas + monthExtra;
       const balance = income - monthExpenses + monthAjuste;
 
@@ -1036,6 +1087,7 @@ export class PaymentsService {
         income,
         expenses: monthExpenses,
         ajuste: monthAjuste,
+        traslado: monthTraslado,
         balance,
         recaudoPercent,
         saldoCaja: 0, // se calcula abajo con arrastre
@@ -1045,13 +1097,15 @@ export class PaymentsService {
     // Saldo de caja acumulado, arrancando desde el saldo inicial (arrastre).
     let saldoAcumulado = saldoInicial;
     for (const m of monthlyData) {
-      saldoAcumulado += m.balance;
+      // Los traslados mueven saldo, pero no son resultado del mes (balance).
+      saldoAcumulado += m.balance + m.traslado;
       m.saldoCaja = saldoAcumulado;
     }
 
     const totalIncome = monthlyData.reduce((s, m) => s + m.income, 0);
     const totalExpenses = monthlyData.reduce((s, m) => s + m.expenses, 0);
     const totalAjuste = monthlyData.reduce((s, m) => s + m.ajuste, 0);
+    const totalTraslado = monthlyData.reduce((s, m) => s + m.traslado, 0);
     const totalBalance = totalIncome - totalExpenses + totalAjuste;
     const saldoCaja = monthlyData.length ? monthlyData[monthlyData.length - 1].saldoCaja : saldoInicial;
 
@@ -1109,18 +1163,30 @@ export class PaymentsService {
       const f = nombreFondoReporte(r);
       gastadoPorFondo.set(f, (gastadoPorFondo.get(f) || 0) + montoReporte(r));
     }
+    // Traslados del año por fondo: el origen entrega (−), el destino recibe (+).
+    const trasladadoPorFondo = new Map<string, number>();
+    for (const r of trasladosYear) {
+      const m = montoReporte(r);
+      const desde = nombreFondoReporte(r);
+      const hacia = String(r.fondoDestino ?? '').trim() || DEFAULT_FUND_NAME;
+      if (desde.toLowerCase() === hacia.toLowerCase()) continue;
+      trasladadoPorFondo.set(desde, (trasladadoPorFondo.get(desde) || 0) - m);
+      trasladadoPorFondo.set(hacia, (trasladadoPorFondo.get(hacia) || 0) + m);
+    }
 
     // Une catálogo + fondos que aparezcan en los datos aunque no estén en el catálogo.
     const nombresFondos = new Set<string>([
       ...catalogoFondos.map((f) => String(f.nombre)),
       ...recaudadoPorFondo.keys(),
       ...gastadoPorFondo.keys(),
+      ...trasladadoPorFondo.keys(),
     ]);
 
     const porFondo = Array.from(nombresFondos).map((nombre) => {
       const cat = catalogoFondos.find((f) => String(f.nombre).toLowerCase() === nombre.toLowerCase());
       const recaudado = recaudadoPorFondo.get(nombre) || 0;
       const gastado = gastadoPorFondo.get(nombre) || 0;
+      const trasladado = trasladadoPorFondo.get(nombre) || 0;
       const metaMensual = Number(cat?.metaMensual) || 0;
       const esDefault = cat?.esDefault === true || nombre.toLowerCase() === DEFAULT_FUND_NAME.toLowerCase();
       return {
@@ -1134,6 +1200,7 @@ export class PaymentsService {
         metaAnual: metaMensual * 12,
         recaudado,
         gastado,
+        trasladado,
         neto: recaudado - gastado,
       };
     }).sort((a, b) => {
@@ -1154,6 +1221,12 @@ export class PaymentsService {
         const extraDe = extra.filter((r) => fondoDeReporte(r) === target);
         const gastosDe = gastos.filter((r) => fondoDeReporte(r) === target);
         const ajustesDe = ajustes.filter((r) => fondoDeReporte(r) === target);
+        // Traslados que tocan esta caja (entran o salen).
+        const deltaCaja = (r: any) => deltasTraslado(r, cajaPropiaNames)[target] || 0;
+        const trasladosPrevCaja = traslados
+          .filter((r) => { const y = this.extractYear(fechaReporte(r)); return y != null && y < year; })
+          .reduce((s, r) => s + deltaCaja(r), 0);
+        const trasladosAnioCaja = trasladosYear.reduce((s, r) => s + deltaCaja(r), 0);
 
         // Arrastre (años < year): pagos por concepto; reportes por fecha.
         const prevPagos = pagosDe
@@ -1162,7 +1235,8 @@ export class PaymentsService {
         const sumPrevDe = (arr: any[]) =>
           arr.filter((r) => { const y = this.extractYear(fechaReporte(r)); return y != null && y < year; })
              .reduce((s, r) => s + montoReporte(r), 0);
-        const saldoInicialCaja = prevPagos + sumPrevDe(extraDe) + sumPrevDe(ajustesDe) - sumPrevDe(gastosDe);
+        const saldoInicialCaja =
+          prevPagos + sumPrevDe(extraDe) + sumPrevDe(ajustesDe) - sumPrevDe(gastosDe) + trasladosPrevCaja;
 
         // Movimiento del año seleccionado.
         const pagosAnio = pagosDe
@@ -1174,7 +1248,7 @@ export class PaymentsService {
         const ingresosAnio = pagosAnio + inYearSumDe(extraDe);
         const gastosAnioCaja = inYearSumDe(gastosDe);
         const ajusteAnioCaja = inYearSumDe(ajustesDe);
-        const saldoCajaPropia = saldoInicialCaja + ingresosAnio - gastosAnioCaja + ajusteAnioCaja;
+        const saldoCajaPropia = saldoInicialCaja + ingresosAnio - gastosAnioCaja + ajusteAnioCaja + trasladosAnioCaja;
 
         return {
           id: f.id || nombre,
@@ -1183,20 +1257,165 @@ export class PaymentsService {
           ingresos: ingresosAnio,
           gastos: gastosAnioCaja,
           ajuste: ajusteAnioCaja,
+          traslados: trasladosAnioCaja,
+          usoRestringido: f.usoRestringido === true,
           saldoCaja: saldoCajaPropia,
         };
       })
       .sort((a, b) => a.nombre.localeCompare(b.nombre));
 
+    const fondoDeTraslado = (v: unknown) => String(v ?? '').trim() || DEFAULT_FUND_NAME;
+    const trasladosLista = trasladosYear
+      .map((r) => ({
+        id: String(r.id ?? ''),
+        fecha: fechaReporte(r),
+        desde: fondoDeTraslado(r.fondo ?? r.dato_10),
+        hacia: fondoDeTraslado(r.fondoDestino),
+        monto: montoReporte(r),
+        motivo: String(r.descripcion ?? ''),
+        prestamo: r.prestamo === true,
+        devuelto: r.devuelto === true,
+        fechaDevolucion: String(r.fechaDevolucion ?? ''),
+        devuelveA: String(r.devuelveA ?? ''),
+        soporte: String(r.soporte ?? ''),
+      }))
+      .sort((a, b) => b.fecha.localeCompare(a.fecha));
+    const pendientes = prestamosPendientes(traslados).map((r) => ({
+      id: String(r.id ?? ''),
+      fecha: fechaReporte(r),
+      desde: fondoDeTraslado(r.fondo ?? r.dato_10),
+      hacia: fondoDeTraslado(r.fondoDestino),
+      monto: montoReporte(r),
+      fechaDevolucion: String(r.fechaDevolucion ?? ''),
+      motivo: String(r.descripcion ?? ''),
+    }));
+
     return {
       monthlyData,
       recaudoPorMes,
-      totals: { totalIncome, totalExpenses, totalAjuste, totalBalance, saldoCaja },
+      totals: { totalIncome, totalExpenses, totalAjuste, totalBalance, totalTraslado, saldoCaja },
       saldoInicial,
       totalUsers,
       porFondo,
       cajas,
+      traslados: trasladosLista,
+      prestamosPendientes: pendientes,
     };
+  }
+
+  // ==================== TRASLADOS ENTRE CAJAS ====================
+
+  /**
+   * Saldo de hoy de cada caja del conjunto: { general, [fondo en minúscula] }.
+   * Usa el resumen del año en curso (que ya arrastra los años anteriores).
+   */
+  private async saldosDeCajas(conjunto: string): Promise<{ saldos: Record<string, number>; fondos: any[] }> {
+    const anio = parseInt(hoyISO().slice(0, 4), 10);
+    const resumen = await this.getFinanceSummary(conjunto, anio, false);
+    const saldos: Record<string, number> = { [CAJA_GENERAL]: resumen.totals.saldoCaja };
+    for (const c of resumen.cajas) saldos[String(c.nombre).trim().toLowerCase()] = c.saldoCaja;
+    let fondos: any[] = [];
+    try {
+      fondos = await this.funds.list(conjunto);
+    } catch {
+      fondos = [];
+    }
+    return { saldos, fondos };
+  }
+
+  /**
+   * Registra un traslado entre cajas (o un préstamo). Valida que el origen tenga
+   * saldo, que sean cajas distintas y, si el origen es de uso restringido, que
+   * traiga soporte. No es ingreso ni gasto: solo mueve saldo.
+   */
+  async createTraslado(dto: {
+    conjunto: string;
+    desde: string;
+    hacia: string;
+    monto: number;
+    motivo: string;
+    fecha?: string;
+    soporte?: string;
+    prestamo?: boolean;
+    fechaDevolucion?: string;
+    entreCuentas?: boolean;
+    usuario?: string;
+  }): Promise<{ success: boolean; message?: string; id?: string }> {
+    const conjunto = String(dto.conjunto || '').trim();
+    if (!conjunto) return { success: false, message: 'Debes indicar el conjunto.' };
+    const { saldos, fondos } = await this.saldosDeCajas(conjunto);
+    const cajasPropias = new Set<string>(
+      fondos.filter((f) => f.cajaPropia === true && f.esDefault !== true).map((f) => String(f.nombre).trim().toLowerCase()),
+    );
+    // La caja general se identifica con el fondo por defecto.
+    const nombreCaja = (v: unknown) => {
+      const n = String(v ?? '').trim();
+      return !n || n.toLowerCase() === CAJA_GENERAL ? DEFAULT_FUND_NAME : n;
+    };
+    const desde = nombreCaja(dto.desde);
+    const hacia = nombreCaja(dto.hacia);
+    const cajaDesde = cajaDeFondo(desde, cajasPropias);
+    const cajaHacia = cajaDeFondo(hacia, cajasPropias);
+    const fondoOrigen = fondos.find((f) => String(f.nombre).trim().toLowerCase() === desde.toLowerCase());
+    const error = validarTraslado({
+      desde: cajaDesde,
+      hacia: cajaHacia,
+      monto: Number(dto.monto),
+      motivo: dto.motivo,
+      soporte: dto.soporte,
+      saldoOrigen: saldos[cajaDesde] ?? 0,
+      origenRestringido: fondoOrigen?.usoRestringido === true,
+      prestamo: dto.prestamo === true,
+      fechaDevolucion: dto.fechaDevolucion,
+    });
+    if (error) return { success: false, message: error };
+
+    const fecha = /^\d{4}-\d{2}-\d{2}$/.test(String(dto.fecha || '')) ? String(dto.fecha) : hoyISO();
+    const motivo = String(dto.motivo || '').trim().slice(0, 300);
+    const id = `traslado_${Date.now()}`;
+    return this.reports.create({
+      id,
+      titulo: `${dto.prestamo ? 'Préstamo' : 'Traslado'}: ${desde} → ${hacia}`,
+      fecha,
+      usuario: String(dto.usuario || ''),
+      descripcion: motivo,
+      conjunto,
+      tipo: TIPO_TRASLADO,
+      ubicacion: String(Math.round(Number(dto.monto))),
+      estado: 'Registrado',
+      fondo: desde,
+      fondoDestino: hacia,
+      soporte: String(dto.soporte || '').trim(),
+      prestamo: dto.prestamo === true,
+      fechaDevolucion: dto.prestamo === true ? String(dto.fechaDevolucion || '') : '',
+      entreCuentas: dto.entreCuentas === true,
+    });
+  }
+
+  /**
+   * Devuelve un préstamo entre cajas: crea el traslado de reverso (destino →
+   * origen) y marca el préstamo como devuelto. El préstamo nunca se edita ni se borra.
+   */
+  async devolverPrestamo(conjunto: string, id: string, usuario: string): Promise<{ success: boolean; message?: string; id?: string }> {
+    const reportes = await this.reports.list({ conjunto });
+    const r = reportes.find((x) => String(x.id) === String(id));
+    if (!r || !esTraslado(r)) return { success: false, message: 'El préstamo no existe.' };
+    if (r.prestamo !== true) return { success: false, message: 'Ese traslado no es un préstamo.' };
+    if (r.devuelto === true) return { success: false, message: 'Ese préstamo ya fue devuelto.' };
+    const { saldos, fondos } = await this.saldosDeCajas(conjunto);
+    const cajasPropias = new Set<string>(
+      fondos.filter((f) => f.cajaPropia === true && f.esDefault !== true).map((f) => String(f.nombre).trim().toLowerCase()),
+    );
+    const cajaQueDevuelve = cajaDeFondo(r.fondoDestino, cajasPropias);
+    if (montoDe(r) > (saldos[cajaQueDevuelve] ?? 0)) {
+      return { success: false, message: 'La caja que debe devolver no tiene saldo suficiente.' };
+    }
+    const reverso = reversoDePrestamo(r, hoyISO(), usuario);
+    const nuevoId = `traslado_${Date.now()}`;
+    const res = await this.reports.create({ id: nuevoId, ...reverso });
+    if (!res.success) return res;
+    await this.reports.update(String(r.id), { devuelto: true, devueltoCon: nuevoId });
+    return { success: true, id: nuevoId, message: 'Préstamo devuelto.' };
   }
 
   // ==================== ESCRITURAS (Fase 2, a RTDB) ====================

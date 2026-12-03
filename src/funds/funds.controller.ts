@@ -28,6 +28,7 @@ export class FundsController {
         metaMensual: { type: 'number' },
         cajaPropia: { type: 'boolean', description: 'si true, es una caja separada (saldo propio)' },
         cuentaRecaudo: { type: 'string', description: 'llave Bre-B / nº de cuenta propia de este fondo (opcional)' },
+        usoRestringido: { type: 'boolean', description: 'solo cajas propias: gastos y traslados de salida piden motivo y acta' },
       },
       required: ['conjunto', 'nombre'],
     },
