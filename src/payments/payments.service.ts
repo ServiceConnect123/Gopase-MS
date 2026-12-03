@@ -210,6 +210,10 @@ export interface FinanceSummary {
   }>;
   /** Préstamos entre cajas sin devolver (de cualquier año). */
   prestamosPendientes: Array<{ id: string; fecha: string; desde: string; hacia: string; monto: number; fechaDevolucion: string; motivo: string }>;
+  /** Ingresos de los últimos 6 meses (por fecha del pago), apilados por concepto (fondo). */
+  ingresosPorConcepto: Array<{ mes: string; label: string; total: number; porFondo: Record<string, number> }>;
+  /** Movimientos recientes del año: ingresos, gastos y traslados (más recientes primero). */
+  movimientos: Array<{ tipo: 'Ingreso' | 'Gasto' | 'Traslado'; descripcion: string; caja: string; fecha: string; monto: number }>;
 }
 
 @Injectable()
@@ -1292,9 +1296,82 @@ export class PaymentsService {
       motivo: String(r.descripcion ?? ''),
     }));
 
+    // --- Ingresos por concepto: 6 meses que terminan en el mes actual (o en
+    // diciembre si se mira un año pasado), por la fecha del pago. ---
+    const hoyF = hoyISO();
+    const finYm = String(year) === hoyF.slice(0, 4) ? hoyF.slice(0, 7) : `${year}-12`;
+    const [fy, fm] = finYm.split('-').map(Number);
+    const meses6 = Array.from({ length: 6 }, (_, i) => {
+      const d = new Date(Date.UTC(fy, fm - 1 - (5 - i), 1));
+      return { ym: d.toISOString().slice(0, 7), idx: d.getUTCMonth() };
+    });
+    const nombreFondo = (raw: unknown) => {
+      const n = normFondo(raw) || fondoDef;
+      const f = catalogoFondos.find((x) => normFondo(x.nombre) === n);
+      return f ? String(f.nombre) : n === fondoDef ? DEFAULT_FUND_NAME : String(raw || DEFAULT_FUND_NAME).trim();
+    };
+    const ingresosPorConcepto = meses6.map(({ ym, idx }) => {
+      const porFondo: Record<string, number> = {};
+      for (const p of pagosConfirmados) {
+        if (!String(p.fecha || '').startsWith(ym)) continue;
+        const k = nombreFondo((p as any).tipoRecaudo);
+        porFondo[k] = (porFondo[k] || 0) + (parseFloat(String(p.valor)) || 0);
+      }
+      for (const r of extra) {
+        if (!fechaReporte(r).startsWith(ym)) continue;
+        const k = nombreFondo((r as any).fondo ?? r.dato_10);
+        porFondo[k] = (porFondo[k] || 0) + montoReporte(r);
+      }
+      const total = Object.values(porFondo).reduce((a, b) => a + b, 0);
+      return { mes: ym, label: PaymentsService.MONTHS_SHORT[idx], total, porFondo };
+    });
+
+    // --- Movimientos recientes del año (ingresos, gastos y traslados) ---
+    const cajaDeFondoNombre = (raw: unknown) => {
+      const n = normFondo(raw) || fondoDef;
+      return cajaPropiaNames.has(n) ? nombreFondo(raw) : 'Caja general';
+    };
+    const movimientos: FinanceSummary['movimientos'] = [
+      ...pagosConfirmados
+        .filter((p) => this.extractYear(String(p.fecha || '')) === year)
+        .map((p) => ({
+          tipo: 'Ingreso' as const,
+          descripcion: `${String(p.concepto || 'Pago')}${(p as any).usuario ? ` · ${(p as any).usuario}` : ''}`,
+          caja: cajaDeFondoNombre((p as any).tipoRecaudo),
+          fecha: String(p.fecha || '').slice(0, 10),
+          monto: parseFloat(String(p.valor)) || 0,
+        })),
+      ...inYear(extra).map((r) => ({
+        tipo: 'Ingreso' as const,
+        descripcion: String((r as any).titulo || (r as any).descripcion || 'Ingreso extra'),
+        caja: cajaDeFondoNombre((r as any).fondo ?? r.dato_10),
+        fecha: fechaReporte(r).slice(0, 10),
+        monto: montoReporte(r),
+      })),
+      ...inYear(gastos).map((r) => ({
+        tipo: 'Gasto' as const,
+        descripcion: String((r as any).titulo || (r as any).descripcion || 'Gasto'),
+        caja: cajaDeFondoNombre((r as any).fondo ?? r.dato_10),
+        fecha: fechaReporte(r).slice(0, 10),
+        monto: montoReporte(r),
+      })),
+      ...trasladosLista.map((t) => ({
+        tipo: 'Traslado' as const,
+        descripcion: `${t.desde} → ${t.hacia}${t.motivo ? ` · ${t.motivo}` : ''}`,
+        caja: `${t.desde} → ${t.hacia}`,
+        fecha: String(t.fecha || '').slice(0, 10),
+        monto: t.monto,
+      })),
+    ]
+      .filter((m) => m.monto > 0)
+      .sort((a, b) => b.fecha.localeCompare(a.fecha))
+      .slice(0, 25);
+
     return {
       monthlyData,
       recaudoPorMes,
+      ingresosPorConcepto,
+      movimientos,
       totals: { totalIncome, totalExpenses, totalAjuste, totalBalance, totalTraslado, saldoCaja },
       saldoInicial,
       totalUsers,

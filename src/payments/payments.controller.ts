@@ -361,7 +361,9 @@ export class PaymentsController {
       year ? parseInt(year, 10) : new Date().getFullYear(),
       alcance.isSuperAdmin,
     );
-    return { success: true, ...data };
+    // Los movimientos traen pagos de otras unidades: solo para la administración.
+    const personal = !req?.user || esSuperAdmin(req) || esPersonal(req.user.rol);
+    return { success: true, ...data, movimientos: personal ? data.movimientos : [] };
   }
 
   /** Traslados y préstamos entre cajas: solo la administración del conjunto (o superAdmin). */
