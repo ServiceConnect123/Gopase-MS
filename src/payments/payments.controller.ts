@@ -20,6 +20,7 @@ import { generateReceiptPng } from '../notifications/receipt-image.generator';
 import { PagadoPor, pagadoPorInquilino, puedePagarPorCuenta } from '../tenants/tenant-rules';
 import { ApiBody, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { PaymentsService } from './payments.service';
+import { excelBalancesRecaudos } from './recaudos-export';
 import { PaymentsImportService } from './payments-import.service';
 import {
   alcanceDePagos,
@@ -364,6 +365,27 @@ export class PaymentsController {
     // Los movimientos traen pagos de otras unidades: solo para la administración.
     const personal = !req?.user || esSuperAdmin(req) || esPersonal(req.user.rol);
     return { success: true, ...data, movimientos: personal ? data.movimientos : [] };
+  }
+
+  @ApiOperation({
+    summary: 'Excel con los balances de los tipos de recaudo distintos al de administración',
+    description: 'Hojas: Balances (saldo por tipo de recaudo), Movimientos (cajas propias) y Traslados. Solo la administración.',
+  })
+  @ApiQuery({ name: 'conjunto', required: false })
+  @ApiQuery({ name: 'year', required: false, type: Number })
+  @Get('recaudos-balances-export')
+  async recaudosBalancesExport(@Req() req: any, @Query('conjunto') conjunto?: string, @Query('year') year?: string) {
+    const alcance = await alcanceDePagos(req, this.firebase, { conjunto }, { soloPersonal: true });
+    const anio = year ? parseInt(year, 10) : new Date().getFullYear();
+    const resumen = await this.payments.getFinanceSummary(alcance.conjunto, anio, alcance.isSuperAdmin);
+    const buffer = await excelBalancesRecaudos(resumen, { conjunto: alcance.conjunto || 'GoPase', year: anio });
+    const slug = String(alcance.conjunto || 'conjunto').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_');
+    return {
+      success: true,
+      fileName: `balances_recaudos_${slug}_${anio}.xlsx`,
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      base64: buffer.toString('base64'),
+    };
   }
 
   /** Traslados y préstamos entre cajas: solo la administración del conjunto (o superAdmin). */
