@@ -28,6 +28,7 @@ import {
 } from './registro-solicitudes.rules';
 import { LoginCon, loginConPorDefecto, normLoginCon, textoAcceso, validarLoginCon } from './login-acceso.rules';
 import { frontendUrl } from '../common/app-env';
+import { AlcanceEnvio, destinatariosEnvio, envioEnCurso } from './envio-credenciales.rules';
 
 const MIRROR_USERS = 'mirror/usuarios';
 const INVITE_TOKENS_PATH = 'mirror/inviteTokens';
@@ -515,6 +516,81 @@ export class UsersInviteService {
       success: ok,
       message: ok ? 'Credenciales enviadas por WhatsApp.' : 'WhatsApp no está conectado o el número no es válido.',
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Envío masivo de usuario y clave (uno a uno, en segundo plano)
+  // ---------------------------------------------------------------------------
+
+  private envioRef(conjunto: string) {
+    return this.firebase.db().ref(`mirror/envios_credenciales/${this.safeKey(conjunto)}`);
+  }
+
+  /** Cuántos recibirían el envío en cada alcance (sin tocar nada). */
+  async previewEnvioMasivo(conjunto: string, actor: string) {
+    const usuarios = await this.users.list(conjunto);
+    const conSesion = await this.usuariosConSesion().catch(() => new Set<string>());
+    const todos = destinatariosEnvio(usuarios, { alcance: 'todos', conSesion, actor });
+    const sinSesion = destinatariosEnvio(usuarios, { alcance: 'sin-sesion', conSesion, actor });
+    const snap = await this.envioRef(conjunto).get();
+    return {
+      success: true,
+      todos: todos.destinatarios.length,
+      todosSinTelefono: todos.sinTelefono.length,
+      sinSesion: sinSesion.destinatarios.length,
+      sinSesionSinTelefono: sinSesion.sinTelefono.length,
+      sinTelefono: todos.sinTelefono.slice(0, 50),
+      estado: snap.exists() ? snap.val() : null,
+    };
+  }
+
+  /**
+   * Inicia el envío masivo. Responde de inmediato y envía uno a uno (con pausa
+   * entre mensajes para no saturar WhatsApp). Si fallan 3 seguidos, se detiene:
+   * lo más probable es que WhatsApp se haya desconectado.
+   */
+  async iniciarEnvioMasivo(conjunto: string, alcance: AlcanceEnvio, actor: string) {
+    if (!this.firebase.isEnabled()) return { success: false, message: 'Servicio no disponible.' };
+    const ref = this.envioRef(conjunto);
+    const prev = (await ref.get()).val();
+    if (envioEnCurso(prev)) return { success: false, message: 'Ya hay un envío en curso. Espera a que termine.' };
+    const usuarios = await this.users.list(conjunto);
+    const conSesion = await this.usuariosConSesion().catch(() => new Set<string>());
+    const { destinatarios, sinTelefono } = destinatariosEnvio(usuarios, { alcance, conSesion, actor });
+    if (!destinatarios.length) return { success: false, message: 'No hay usuarios con WhatsApp para enviar.' };
+    const estado = {
+      estado: 'enviando', alcance, actor, inicio: new Date().toISOString(),
+      total: destinatarios.length, enviados: 0, fallidos: 0, sinTelefono: sinTelefono.length, fallidosLista: [] as string[],
+      _fbWrite: true,
+    };
+    await ref.set(estado);
+    this.activity?.log({
+      vista: 'Inició envío masivo de credenciales',
+      usuario: actor,
+      conjunto,
+      detalle: { accion: 'Envió', recurso: 'Credenciales (masivo)', alcance, total: destinatarios.length },
+    });
+
+    void (async () => {
+      let enviados = 0;
+      let fallidos = 0;
+      let seguidos = 0;
+      const fallidosLista: string[] = [];
+      for (const d of destinatarios) {
+        let ok = false;
+        try { ok = (await this.sendCredentials(d.usuario, conjunto)).success; } catch { ok = false; }
+        if (ok) { enviados++; seguidos = 0; } else { fallidos++; seguidos++; fallidosLista.push(d.usuario); }
+        await ref.update({ enviados, fallidos, fallidosLista: fallidosLista.slice(0, 100), _fbWrite: true }).catch(() => undefined);
+        if (seguidos >= 3) {
+          await ref.update({ estado: 'detenido', fin: new Date().toISOString(), motivo: 'WhatsApp no respondió a 3 envíos seguidos.', _fbWrite: true }).catch(() => undefined);
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 2500));
+      }
+      await ref.update({ estado: 'terminado', fin: new Date().toISOString(), _fbWrite: true }).catch(() => undefined);
+    })().catch((e) => this.logger.error(`[invite] envío masivo ${conjunto}: ${e?.message}`));
+
+    return { success: true, total: destinatarios.length, sinTelefono: sinTelefono.length, message: `Enviando accesos a ${destinatarios.length} usuarios.` };
   }
 
   // ---------------------------------------------------------------------------

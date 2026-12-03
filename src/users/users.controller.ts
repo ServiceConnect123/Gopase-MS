@@ -220,6 +220,21 @@ export class UsersController {
     return String(req?.user?.sub || req?.user?.usuario || 'admin');
   }
 
+  @ApiOperation({ summary: 'Envío masivo de usuario y clave: cuántos lo recibirían y estado del último envío (admin).' })
+  @Get('send-credentials-bulk')
+  async envioMasivoPreview(@Req() req: any, @Query('conjunto') conjunto?: string) {
+    const c = await this.conjuntoAdmin(req, conjunto);
+    return this.usersInvite.previewEnvioMasivo(c, this.actor(req));
+  }
+
+  @ApiOperation({ summary: 'Inicia el envío masivo de usuario y clave temporal por WhatsApp (admin). alcance: sin-sesion | todos' })
+  @Post('send-credentials-bulk')
+  async envioMasivo(@Req() req: any, @Body() body: { conjunto?: string; alcance?: string }) {
+    const c = await this.conjuntoAdmin(req, body?.conjunto);
+    const alcance = body?.alcance === 'todos' ? 'todos' : 'sin-sesion';
+    return this.usersInvite.iniciarEnvioMasivo(c, alcance, this.actor(req));
+  }
+
   @ApiOperation({ summary: 'Solicitudes de registro por QR del conjunto (admin). estado=pendiente|aprobada|rechazada|todas' })
   @Get('solicitudes')
   async solicitudes(@Req() req: any, @Query('conjunto') conjunto?: string, @Query('estado') estado?: string) {
