@@ -16,14 +16,24 @@ test('expiracionDe lee contextInfo.expiration (texto, envuelto, imagen) y 0 si n
 
 test('TemporalesPorChat: recuerda por chat y desactiva con 0', () => {
   const t = new TemporalesPorChat(2);
-  t.anotar('a@lid', 86400);
-  t.anotar('573001112233@s.whatsapp.net', 0);
-  assert.strictEqual(t.de('a@lid'), 86400);
-  assert.strictEqual(t.de('573001112233@s.whatsapp.net'), undefined);
-  assert.strictEqual(t.de('x', 'a@lid'), 86400);
-  t.anotar('a@lid', 0); // el usuario desactivó los temporales
-  assert.strictEqual(t.de('a@lid'), undefined);
-  t.anotar('b', 1); t.anotar('c', 2); // tamaño acotado
-  assert.strictEqual(t.de('573001112233@s.whatsapp.net'), undefined);
-  assert.strictEqual(t.de('c'), 2);
+  t.anotar('s', 'a@lid', 86400);
+  t.anotar('s', '573001112233@s.whatsapp.net', 0);
+  assert.strictEqual(t.de('s', 'a@lid'), 86400);
+  assert.strictEqual(t.de('s', '573001112233@s.whatsapp.net'), undefined);
+  assert.strictEqual(t.de('s', 'x', 'a@lid'), 86400);
+  t.anotar('s', 'a@lid', 0); // el usuario desactivó los temporales
+  assert.strictEqual(t.de('s', 'a@lid'), undefined);
+  t.anotar('s', 'b', 1); t.anotar('s', 'c', 2); // tamaño acotado
+  assert.strictEqual(t.de('s', '573001112233@s.whatsapp.net'), undefined);
+  assert.strictEqual(t.de('s', 'c'), 2);
+});
+
+test('TemporalesPorChat: cada sesión (número) tiene su propia duración con el mismo contacto', () => {
+  const t = new TemporalesPorChat();
+  const pn = '573043604487@s.whatsapp.net';
+  t.anotar('__default__', pn, 86400); // chat con el número global: 24 h
+  assert.strictEqual(t.de('villa mayra 2 & 3', pn), undefined); // el conjunto no hereda las 24 h
+  t.anotar('Villa Mayra 2 & 3', pn, 604800);
+  assert.strictEqual(t.de('villa mayra 2 & 3', pn), 604800);
+  assert.strictEqual(t.de('__default__', pn), 86400);
 });
