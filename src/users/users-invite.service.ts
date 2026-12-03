@@ -30,6 +30,7 @@ import { LoginCon, loginConPorDefecto, normLoginCon, textoAcceso, validarLoginCo
 import { frontendUrl } from '../common/app-env';
 import { AlcanceEnvio, destinatariosEnvio, envioEnCurso, linksInformativos, textoLinks } from './envio-credenciales.rules';
 import type { CanalWsp } from '../whatsapp/remitente.rules';
+import { numeroEnv, pausaMasiva } from '../whatsapp/envio-limites.rules';
 
 const MIRROR_USERS = 'mirror/usuarios';
 const INVITE_TOKENS_PATH = 'mirror/inviteTokens';
@@ -474,8 +475,21 @@ export class UsersInviteService {
   ): Promise<{
     success: boolean;
     message?: string;
+    /** true si no salió por el tope diario del número de WhatsApp. */
+    tope?: boolean;
   }> {
     if (!this.firebase.isEnabled()) return { success: false, message: 'Servicio no disponible.' };
+    const canal: CanalWsp = opts.canal || 'gopase';
+
+    // Antes de cambiar la contraseña: si el mensaje no puede salir (WhatsApp
+    // caído o sin cupo hoy), no se toca la clave actual del usuario.
+    if (!this.whatsapp.puedeEnviar(conjunto, canal)) {
+      return { success: false, message: 'WhatsApp no está conectado. No se cambió la contraseña.' };
+    }
+    const cupo = await this.whatsapp.cupoHoy(conjunto, canal);
+    if (cupo.disponibles <= 0) {
+      return { success: false, tope: true, message: 'Se alcanzó el tope diario de mensajes de este número de WhatsApp. Intenta mañana; la contraseña no se cambió.' };
+    }
 
     const key = this.safeKey(username);
     const snap = await this.firebase.db().ref(`${MIRROR_USERS}/${key}`).get();
@@ -508,7 +522,8 @@ export class UsersInviteService {
       textoLinks(opts.links || []) +
       `_Al entrar por primera vez se te pedirá crear una contraseña nueva._`;
 
-    const ok = await this.whatsapp.sendMessage(phone, mensaje, conjunto, opts.canal || 'gopase');
+    const envio = await this.whatsapp.sendMessageDetailed(phone, mensaje, conjunto, canal);
+    const ok = envio.ok;
     if (ok) {
       this.logger.log(`[invite] credenciales enviadas a ${username} (${phone})`);
       this.activity?.log({
@@ -520,7 +535,12 @@ export class UsersInviteService {
     }
     return {
       success: ok,
-      message: ok ? 'Credenciales enviadas por WhatsApp.' : 'WhatsApp no está conectado o el número no es válido.',
+      tope: envio.reason === 'tope',
+      message: ok
+        ? 'Credenciales enviadas por WhatsApp.'
+        : envio.reason === 'tope'
+          ? envio.error || 'Se alcanzó el tope diario de mensajes de este número de WhatsApp.'
+          : 'WhatsApp no está conectado o el número no es válido.',
     };
   }
 
@@ -572,9 +592,20 @@ export class UsersInviteService {
     const conSesion = await this.usuariosConSesion().catch(() => new Set<string>());
     const { destinatarios, sinTelefono } = destinatariosEnvio(usuarios, { alcance, conSesion, actor });
     if (!destinatarios.length) return { success: false, message: 'No hay usuarios con WhatsApp para enviar.' };
+    // Cupo de hoy del número global: no se lanza más de lo que puede salir.
+    const cupo = await this.whatsapp.cupoHoy(conjunto, 'soloGopase');
+    if (cupo.disponibles <= 0) {
+      return {
+        success: false,
+        message: 'Hoy ya no hay cupo de envíos masivos en el WhatsApp de GoPase. Intenta mañana, o entrega los accesos con el kit para el grupo del conjunto.',
+      };
+    }
+    const deHoy = destinatarios.slice(0, cupo.disponibles);
+    const quedan = destinatarios.length - deHoy.length;
     const estado = {
       estado: 'enviando', alcance, actor, inicio: new Date().toISOString(),
-      total: destinatarios.length, enviados: 0, fallidos: 0, sinTelefono: sinTelefono.length, fallidosLista: [] as string[],
+      total: deHoy.length, enviados: 0, fallidos: 0, sinTelefono: sinTelefono.length, fallidosLista: [] as string[],
+      quedanParaManana: quedan,
       links, canal: 'gopase',
       _fbWrite: true,
     };
@@ -583,7 +614,7 @@ export class UsersInviteService {
       vista: 'Inició envío masivo de credenciales',
       usuario: actor,
       conjunto,
-      detalle: { accion: 'Envió', recurso: 'Credenciales (masivo)', alcance, total: destinatarios.length },
+      detalle: { accion: 'Envió', recurso: 'Credenciales (masivo)', alcance, total: deHoy.length, quedan },
     });
 
     void (async () => {
@@ -591,21 +622,38 @@ export class UsersInviteService {
       let fallidos = 0;
       let seguidos = 0;
       const fallidosLista: string[] = [];
-      for (const d of destinatarios) {
-        let ok = false;
-        try { ok = (await this.sendCredentials(d.usuario, conjunto, { canal: 'soloGopase', links })).success; } catch { ok = false; }
-        if (ok) { enviados++; seguidos = 0; } else { fallidos++; seguidos++; fallidosLista.push(d.usuario); }
+      // Pausa larga y variable entre mensajes: un envío seguido de claves y
+      // enlaces a números que no guardaron el de GoPase es el patrón que
+      // WhatsApp suspende (pasó el 3-dic-2026 con 2,5 s entre mensajes).
+      const pausaMin = numeroEnv(process.env.WSP_PAUSA_ACCESOS_MS, 45_000);
+      for (const [i, d] of deHoy.entries()) {
+        if (i > 0) await new Promise((r) => setTimeout(r, pausaMasiva(pausaMin)));
+        let res: { success: boolean; tope?: boolean } = { success: false };
+        try { res = await this.sendCredentials(d.usuario, conjunto, { canal: 'soloGopase', links }); } catch { res = { success: false }; }
+        if (res.tope) {
+          await ref.update({ estado: 'detenido', fin: new Date().toISOString(), motivo: 'Se alcanzó el tope diario del WhatsApp de GoPase. Continúa mañana con los que faltan.', _fbWrite: true }).catch(() => undefined);
+          return;
+        }
+        if (res.success) { enviados++; seguidos = 0; } else { fallidos++; seguidos++; fallidosLista.push(d.usuario); }
         await ref.update({ enviados, fallidos, fallidosLista: fallidosLista.slice(0, 100), _fbWrite: true }).catch(() => undefined);
         if (seguidos >= 3) {
           await ref.update({ estado: 'detenido', fin: new Date().toISOString(), motivo: 'El WhatsApp global de GoPase no respondió a 3 envíos seguidos.', _fbWrite: true }).catch(() => undefined);
           return;
         }
-        await new Promise((r) => setTimeout(r, 2500));
       }
       await ref.update({ estado: 'terminado', fin: new Date().toISOString(), _fbWrite: true }).catch(() => undefined);
     })().catch((e) => this.logger.error(`[invite] envío masivo ${conjunto}: ${e?.message}`));
 
-    return { success: true, total: destinatarios.length, sinTelefono: sinTelefono.length, message: `Enviando accesos a ${destinatarios.length} usuarios.` };
+    const minutos = Math.ceil((deHoy.length * numeroEnv(process.env.WSP_PAUSA_ACCESOS_MS, 45_000) * 1.5) / 60_000);
+    return {
+      success: true,
+      total: deHoy.length,
+      quedan,
+      sinTelefono: sinTelefono.length,
+      message:
+        `Enviando accesos a ${deHoy.length} usuarios, uno cada minuto aproximadamente (unos ${minutos} min en total).` +
+        (quedan > 0 ? ` Los otros ${quedan} quedan para mañana por el tope diario del WhatsApp de GoPase.` : ''),
+    };
   }
 
   // ---------------------------------------------------------------------------

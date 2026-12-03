@@ -31,6 +31,15 @@ import { SessionLock } from './session-lock';
 import { resolverWaVersion, WaVersion } from './wa-version';
 import { TemporalesPorChat, expiracionDe } from './temporales';
 import { CanalWsp, sesionesCandidatas } from './remitente.rules';
+import {
+  ContadorDia,
+  diaColombia,
+  esMasivo,
+  LIMITES_BASE,
+  limitesDeSesion,
+  numeroEnv,
+  puedeEnviarHoy,
+} from './envio-limites.rules';
 
 export type { CanalWsp } from './remitente.rules';
 import {
@@ -157,7 +166,7 @@ interface WhatsappSession {
 export interface SendResult {
   ok: boolean;
   /** Motivo del fallo: sin sesión lista, número inválido, sin WhatsApp o error. */
-  reason?: 'sin_sesion' | 'numero_invalido' | 'sin_whatsapp' | 'texto_vacio' | 'error';
+  reason?: 'sin_sesion' | 'numero_invalido' | 'sin_whatsapp' | 'texto_vacio' | 'tope' | 'error';
   error?: string;
   /** Id del mensaje en WhatsApp (para consultar su estado de entrega). */
   messageId?: string;
@@ -287,6 +296,133 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
   constructor(private readonly firebase: FirebaseService) {
     this.store = new SentMessageStore(firebase, this.logger);
     this.lock = new SessionLock(firebase as any, this.logger);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Límites de envío por número (ver envio-limites.rules)
+  // ---------------------------------------------------------------------------
+
+  /** Conteo del día por número: clave `${dia}|${sesion}`. Se respalda en RTDB. */
+  private readonly conteos = new Map<string, ContadorDia>();
+  /** Desde cuándo calienta cada número (ms), tras una caída por cierre de sesión. */
+  private readonly calentarDesde = new Map<string, number>();
+  private limitesCargados = false;
+  private static readonly LIMITES_ROOT = 'wsp_limites';
+
+  private safeRtdbKey(k: string): string {
+    return String(k || '').replace(/[.#$/\[\]]/g, '_') || '_';
+  }
+
+  /** Lee de RTDB las fechas de calentamiento (una vez por proceso). */
+  private async cargarCalentamiento(): Promise<void> {
+    if (this.limitesCargados) return;
+    this.limitesCargados = true;
+    // A mano por entorno: WSP_CALENTAR_DESDE_GOPASE=2026-12-04 (número global).
+    const manual = Date.parse(String(process.env.WSP_CALENTAR_DESDE_GOPASE || ''));
+    if (Number.isFinite(manual)) this.calentarDesde.set(WhatsappService.DEFAULT_KEY, manual);
+    if (!this.firebase?.isEnabled?.()) return;
+    try {
+      const v = (await this.firebase.db().ref(`${WhatsappService.LIMITES_ROOT}/calentar`).get()).val() || {};
+      for (const [k, t] of Object.entries(v)) {
+        const n = Number(t);
+        const prev = this.calentarDesde.get(k) || 0;
+        if (Number.isFinite(n) && n > prev) this.calentarDesde.set(k, n);
+      }
+    } catch (e: any) {
+      this.logger.warn(`No se pudo leer el calentamiento de WhatsApp: ${e?.message}`);
+    }
+  }
+
+  /** Marca que un número debe volver a calentar (p. ej. WhatsApp cerró su sesión). */
+  private marcarCalentamiento(clave: string): void {
+    const t = Date.now();
+    this.calentarDesde.set(clave, t);
+    if (!this.firebase?.isEnabled?.()) return;
+    this.firebase.db().ref(`${WhatsappService.LIMITES_ROOT}/calentar/${this.safeRtdbKey(clave)}`).set(t)
+      .catch((e: any) => this.logger.warn(`No se pudo guardar el calentamiento: ${e?.message}`));
+  }
+
+  private async conteoDe(clave: string, dia: string): Promise<ContadorDia> {
+    const k = `${dia}|${clave}`;
+    const c = this.conteos.get(k);
+    if (c) return c;
+    let leido: ContadorDia = { total: 0, masivo: 0 };
+    if (this.firebase?.isEnabled?.()) {
+      try {
+        const v = (await this.firebase.db().ref(`${WhatsappService.LIMITES_ROOT}/conteo/${dia}/${this.safeRtdbKey(clave)}`).get()).val();
+        if (v) leido = { total: Number(v.total) || 0, masivo: Number(v.masivo) || 0 };
+      } catch {
+        /* sin RTDB: cuenta solo en memoria */
+      }
+    }
+    // Otro envío pudo crearlo mientras se leía: no pisarlo.
+    const ya = this.conteos.get(k);
+    if (ya) return ya;
+    // Limpia días viejos de la memoria.
+    for (const key of this.conteos.keys()) if (!key.startsWith(`${dia}|`)) this.conteos.delete(key);
+    this.conteos.set(k, leido);
+    return leido;
+  }
+
+  private limitesDe(clave: string) {
+    const env = process.env;
+    return limitesDeSesion(clave, {
+      base: {
+        gopase: {
+          topeDia: numeroEnv(env.WSP_TOPE_DIA_GOPASE, LIMITES_BASE.gopase.topeDia),
+          topeMasivoDia: numeroEnv(env.WSP_TOPE_MASIVO_GOPASE, LIMITES_BASE.gopase.topeMasivoDia),
+        },
+        conjunto: {
+          topeDia: numeroEnv(env.WSP_TOPE_DIA_CONJUNTO, LIMITES_BASE.conjunto.topeDia),
+          topeMasivoDia: numeroEnv(env.WSP_TOPE_MASIVO_CONJUNTO, LIMITES_BASE.conjunto.topeMasivoDia),
+        },
+      },
+      calentarDesde: this.calentarDesde.get(clave) ?? null,
+    });
+  }
+
+  /**
+   * Reserva un cupo de envío para este número hoy. Devuelve el motivo si ya no
+   * hay cupo. La reserva se hace ANTES de enviar (dos envíos en paralelo no
+   * pasan el tope); si el envío falla, se devuelve con `liberarCupo`.
+   */
+  private async reservarCupo(clave: string, canal: CanalWsp): Promise<{ ok: true; dia: string } | { ok: false; motivo: string }> {
+    await this.cargarCalentamiento();
+    const dia = diaColombia();
+    const c = await this.conteoDe(clave, dia);
+    const masivo = esMasivo(canal);
+    const r = puedeEnviarHoy(c, this.limitesDe(clave), masivo);
+    if (!r.ok) return r;
+    c.total++;
+    if (masivo) c.masivo++;
+    this.guardarConteo(clave, dia, c);
+    return { ok: true, dia };
+  }
+
+  private liberarCupo(clave: string, dia: string, canal: CanalWsp): void {
+    const c = this.conteos.get(`${dia}|${clave}`);
+    if (!c) return;
+    c.total = Math.max(0, c.total - 1);
+    if (esMasivo(canal)) c.masivo = Math.max(0, c.masivo - 1);
+    this.guardarConteo(clave, dia, c);
+  }
+
+  private guardarConteo(clave: string, dia: string, c: ContadorDia): void {
+    if (!this.firebase?.isEnabled?.()) return;
+    this.firebase.db().ref(`${WhatsappService.LIMITES_ROOT}/conteo/${dia}/${this.safeRtdbKey(clave)}`)
+      .set({ total: c.total, masivo: c.masivo, at: Date.now() })
+      .catch(() => undefined);
+  }
+
+  /** Cupo de hoy de un número (para mostrarlo en la app o antes de un envío masivo). */
+  async cupoHoy(conjunto?: string | null, canal: CanalWsp = 'conjunto'): Promise<{ clave: string; topeDia: number; topeMasivoDia: number; usados: number; masivos: number; disponibles: number }> {
+    await this.cargarCalentamiento();
+    const s = this.resolveSenderSession(conjunto, canal);
+    const clave = s?.key || sesionesCandidatas(this.normalizeKey(conjunto), canal)[0] || WhatsappService.DEFAULT_KEY;
+    const c = await this.conteoDe(clave, diaColombia());
+    const l = this.limitesDe(clave);
+    const restante = esMasivo(canal) ? Math.min(l.topeDia - c.total, l.topeMasivoDia - c.masivo) : l.topeDia - c.total;
+    return { clave, topeDia: l.topeDia, topeMasivoDia: l.topeMasivoDia, usados: c.total, masivos: c.masivo, disponibles: Math.max(0, restante) };
   }
 
   async onModuleInit() {
@@ -882,6 +1018,9 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
         // pérdidas de red, 5xx) las credenciales SIGUEN siendo válidas, así que
         // NO se borran: solo se reconecta. Borrarlas era lo que obligaba a
         // reescanear el QR y rompía la persistencia del vínculo.
+        // 401 (logout) o 403 (prohibido): WhatsApp cerró o restringió el número,
+        // típicamente por una suspensión. Al volver, arranca con topes bajos.
+        if (loggedOut || statusCode === 403) this.marcarCalentamiento(session.key);
         if (loggedOut) {
           this.logger.error(
             `[${session.key}] WhatsApp cerró la sesión (logout). Limpiando credenciales para regenerar QR...`,
@@ -1618,8 +1757,15 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(`Número inválido "${phone}": ${e?.message}`);
       return { ok: false, reason: 'numero_invalido', error: e?.message };
     }
+    // Tope diario del número (antes de consultar a WhatsApp: la consulta también cuenta como actividad).
+    const cupo = await this.reservarCupo(session.key, canal);
+    if (!cupo.ok) {
+      this.logger.warn(`[${session.key}] ${cupo.motivo}`);
+      return { ok: false, reason: 'tope', error: cupo.motivo };
+    }
     const verificado = await this.checkOnWhatsapp(session, jid);
     if (verificado === null) {
+      this.liberarCupo(session.key, cupo.dia, canal);
       this.logger.warn(`El número ${phone} no tiene WhatsApp. No se envía.`);
       return { ok: false, reason: 'sin_whatsapp' };
     }
@@ -1643,6 +1789,7 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
       this.logger.log(`[${session.key}] ${'image' in content ? 'Imagen' : 'Mensaje'} enviado a ${phone}`);
       return { ok: true, messageId };
     } catch (error: any) {
+      this.liberarCupo(session.key, cupo.dia, canal);
       this.logger.error(`Error enviando a ${phone}: ${error?.message}`);
       return { ok: false, reason: 'error', error: error?.message };
     }

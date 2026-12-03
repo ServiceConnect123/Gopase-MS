@@ -1,4 +1,5 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { numeroEnv, pausaMasiva } from '../whatsapp/envio-limites.rules';
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomUUID } from 'crypto';
 import { FirebaseService } from '../firebase/firebase.service';
@@ -269,10 +270,15 @@ export class WspQueueService implements OnApplicationBootstrap {
     return new Promise((r) => setTimeout(r, ms));
   }
 
-  /** Pausa entre mensajes: base configurable + jitter aleatorio de hasta 75%. */
+  /**
+   * Pausa entre mensajes masivos: base configurable + jitter aleatorio. Nunca
+   * menos de WSP_PAUSA_MIN_MS (15 s por defecto): con 4 s entre mensajes un
+   * lote se ve como envío automático y WhatsApp suspende el número.
+   */
   private pausa(): number {
     const base = Number(this.config.get<string>('WHATSAPP_MESSAGE_DELAY_MS', '4000')) || 4000;
-    return base + Math.floor(Math.random() * base * 0.75);
+    const piso = numeroEnv(this.config.get<string>('WSP_PAUSA_MIN_MS', '15000'), 15_000);
+    return pausaMasiva(Math.max(base, piso));
   }
 
   /**
@@ -338,6 +344,12 @@ export class WspQueueService implements OnApplicationBootstrap {
         ? await this.whatsapp.sendImageDetailed(it.telefono, { imageUrl: job.imageUrl, caption: it.texto }, job.conjunto, 'soloConjunto')
         : await this.whatsapp.sendMessageDetailed(it.telefono, it.texto, job.conjunto, 'soloConjunto');
 
+      if (!r.ok && r.reason === 'tope') {
+        // Tope diario del número: se corta el lote (no se insiste hasta mañana).
+        await ref.child(`items/${i}`).update({ estado: 'pendiente' });
+        await this.cerrar(id, items, 'completado', r.error || 'Tope diario del WhatsApp del conjunto: reenvía mañana a los que faltan.');
+        return 'listo';
+      }
       if (!r.ok && r.reason === 'sin_sesion') {
         // Se cayó la sesión a mitad del lote: devolver el item a pendiente y reintentar luego.
         await ref.child(`items/${i}`).update({ estado: 'pendiente' });
