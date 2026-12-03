@@ -31,6 +31,7 @@ import { frontendUrl } from '../common/app-env';
 import { AlcanceEnvio, destinatariosEnvio, envioEnCurso, linksInformativos, textoLinks } from './envio-credenciales.rules';
 import type { CanalWsp } from '../whatsapp/remitente.rules';
 import { numeroEnv, pausaMasiva } from '../whatsapp/envio-limites.rules';
+import { errorWhatsapp } from './telefono.rules';
 
 const MIRROR_USERS = 'mirror/usuarios';
 const INVITE_TOKENS_PATH = 'mirror/inviteTokens';
@@ -151,6 +152,8 @@ export class UsersInviteService {
     const conjunto = validation.conjunto;
     const datos = limpiarDatos(data);
     if (!datos.nombre) return { success: false, message: 'El nombre es obligatorio.' };
+    const errTel = errorWhatsapp(datos.phone);
+    if (errTel) return { success: false, message: errTel };
 
     // Con aprobación (por defecto): se guarda la solicitud y la cuenta se crea
     // cuando la administración la apruebe.
@@ -317,6 +320,8 @@ export class UsersInviteService {
 
     const datos = limpiarDatos({ ...s, ...(cambios || {}) });
     if (!datos.nombre) return { success: false, message: 'El nombre es obligatorio.' };
+    const errTelAprobar = errorWhatsapp(datos.phone);
+    if (errTelAprobar) return { success: false, message: `${errTelAprobar} Agrégalo antes de aprobar.` };
     const loginCon = normLoginCon((cambios as any)?.loginCon) || loginConPorDefecto(datos);
     const falta = validarLoginCon(loginCon, datos);
     if (falta) return { success: false, message: falta };

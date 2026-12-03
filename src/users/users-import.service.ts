@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { errorWhatsapp } from './telefono.rules';
 import * as ExcelJS from 'exceljs';
 import { FirebaseService } from '../firebase/firebase.service';
 import { UsersService } from './users.service';
@@ -298,6 +299,16 @@ export class UsersImportService {
         continue;
       }
 
+      // WhatsApp obligatorio para crear. Al actualizar, una celda vacía deja el actual.
+      if (!usuario || phone) {
+        const errTel = errorWhatsapp(phone);
+        if (errTel) {
+          summary.errores++;
+          summary.resultados.push({ fila: i, accion: 'error', detalle: `${errTel} (${nombre || usuario})` });
+          continue;
+        }
+      }
+
       // Con qué inicia sesión.
       const loginElegido = normLoginCon(loginRaw);
       if (loginRaw && !loginElegido) {
@@ -318,7 +329,8 @@ export class UsersImportService {
       // DTO común. rol SIEMPRE "propietario" (no se permite cambiarlo por Excel).
       const dto = {
         email, nombre, rol: 'propietario',
-        documentType, documentNumber, phone,
+        documentType, documentNumber,
+        ...(phone ? { phone } : {}),
         conjunto, parcela, placa1, placa2, fechaIngreso,
         ...(loginCon ? { loginCon } : {}),
       };

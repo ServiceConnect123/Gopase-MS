@@ -1,4 +1,5 @@
 import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Param, Post, Put, Query, Req } from '@nestjs/common';
+import { errorWhatsapp } from './telefono.rules';
 import { ApiBody, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { UsersService, UserDTO } from './users.service';
 import { UsersImportService } from './users-import.service';
@@ -132,8 +133,19 @@ export class UsersController {
     });
     // El usuario lo arma la app con el nombre: si fue de una cuenta eliminada,
     // se crea con sufijo para no heredar sus pagos ni sus sesiones (OBS-26).
+    // El WhatsApp es obligatorio: por ahí recibe sus accesos y avisos.
+    const errTel = errorWhatsapp((body as any)?.phone);
+    if (errTel) return { success: false, message: errTel };
     const conSesion = await this.usersInvite.usuariosConSesion().catch(() => new Set<string>());
-    return this.users.create(body, { unico: true, conSesion });
+    const r = await this.users.create(body, { unico: true, conSesion });
+    if (!r.success || !r.usuario) return r;
+    // Al crearlo se le envían sus accesos por WhatsApp (uno a uno, dentro del
+    // tope diario del número). Si no sale, queda el botón "Enviar accesos".
+    const conjunto = String((body as any)?.conjunto || (body as any)?.complex || '');
+    const envio = await this.usersInvite
+      .sendCredentials(r.usuario, conjunto)
+      .catch(() => ({ success: false, message: 'No se pudo enviar por WhatsApp.' }));
+    return { ...r, accesoEnviado: !!envio.success, accesoMensaje: envio.message };
   }
 
   @ApiOperation({ summary: 'Editar usuario' })
@@ -146,6 +158,11 @@ export class UsersController {
       nuevoRol: (body as any)?.rol ?? (body as any)?.role,
       nuevoConjunto: (body as any)?.conjunto,
     });
+    // No se puede dejar a un usuario sin WhatsApp.
+    if (body && Object.prototype.hasOwnProperty.call(body, 'phone')) {
+      const errTel = errorWhatsapp((body as any).phone);
+      if (errTel) return { success: false, message: errTel };
+    }
     return this.users.update(username, body);
   }
 
