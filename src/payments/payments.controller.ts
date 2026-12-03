@@ -580,6 +580,7 @@ export class PaymentsController {
   @ApiQuery({ name: 'conjunto', required: false })
   @ApiQuery({ name: 'fondo', required: true })
   @ApiQuery({ name: 'formato', required: false, enum: ['xlsx', 'pdf'] })
+  @ApiQuery({ name: 'mes', required: false, description: 'AAAA-MM: solo los aportes de ese mes' })
   @Get('recaudo-aportes-export')
   async recaudoAportesExport(
     @Req() req: any,
@@ -587,17 +588,19 @@ export class PaymentsController {
     @Query('conjunto') conjunto?: string,
     @Query('superAdmin') superAdmin?: string,
     @Query('formato') formato?: string,
+    @Query('mes') mes?: string,
   ) {
     if (!String(fondo || '').trim()) throw new BadRequestException('Indica el tipo de recaudo.');
     const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, { soloPersonal: true });
-    const data = await this.payments.aportesDeRecaudo(alcance.conjunto, fondo, alcance.isSuperAdmin);
+    if (mes && !/^\d{4}-(0[1-9]|1[0-2])$/.test(mes)) throw new BadRequestException('El mes debe tener el formato AAAA-MM.');
+    const data = await this.payments.aportesDeRecaudo(alcance.conjunto, fondo, alcance.isSuperAdmin, mes);
     if (!data) throw new NotFoundException('No existe ese tipo de recaudo en el conjunto.');
     const slug = (v: string) => String(v || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
     if (String(formato || '').toLowerCase() === 'pdf') {
       const pdf = pdfAportesRecaudo({ ...data, conjunto: alcance.conjunto || 'GoPase' });
       return {
         success: true,
-        fileName: `aportes_${slug(data.fondo)}_${slug(alcance.conjunto || 'conjunto')}.pdf`,
+        fileName: `aportes_${slug(data.fondo)}${data.mes ? `_${data.mes}` : ''}_${slug(alcance.conjunto || 'conjunto')}.pdf`,
         mimeType: 'application/pdf',
         base64: pdf.toString('base64'),
       };
@@ -605,7 +608,7 @@ export class PaymentsController {
     const buffer = await excelAportesRecaudo(data, { conjunto: alcance.conjunto || 'GoPase' });
     return {
       success: true,
-      fileName: `aportes_${slug(data.fondo)}_${slug(alcance.conjunto || 'conjunto')}.xlsx`,
+      fileName: `aportes_${slug(data.fondo)}${data.mes ? `_${data.mes}` : ''}_${slug(alcance.conjunto || 'conjunto')}.xlsx`,
       mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       base64: buffer.toString('base64'),
     };

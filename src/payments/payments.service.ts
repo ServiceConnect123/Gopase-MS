@@ -8,7 +8,7 @@ import { pagosDelConjunto } from './pagos-conjunto.rules';
 import { acuerdoAlDia } from '../notifications/recordatorios.rules';
 import { cuotasDeUnidad, fondoAbierto, fondoDePago as fondoDelPago, LineaExtra, resumenObligatorio, resumenObligatorioConjunto, resumenVoluntario, UnidadRef, validarLineaExtra } from './cobros-extra.rules';
 import { aplicaAUnidad } from '../funds/funds.rules';
-import { aportesPorPropietario } from './aportes-recaudo.rules';
+import { aportesPorPropietario, esMes, metaDelMes, nombreMes, pagosDelMes } from './aportes-recaudo.rules';
 import {
   CAJA_GENERAL,
   cajaDeFondo,
@@ -1998,7 +1998,8 @@ export class PaymentsService {
    * Aportes de cada propietario a un tipo de recaudo (para exportar desde
    * "Ver detalle"): fila por propietario + listado de pagos del recaudo.
    */
-  async aportesDeRecaudo(conjunto: string, fondoNombre: string, isSuperAdmin = false) {
+  async aportesDeRecaudo(conjunto: string, fondoNombre: string, isSuperAdmin = false, mes?: string) {
+    const filtroMes = esMes(mes) ? mes : '';
     const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
     const [pagosAll, usuarios] = await Promise.all([
       this.readCollection<Pago>('pagos'),
@@ -2010,7 +2011,9 @@ export class PaymentsService {
     if (!f) return null;
     const hoy = hoyISO();
     const pagosConjunto = !isSuperAdmin && conjunto ? pagosAll.filter(pagosDelConjunto(usuarios, conjunto)) : pagosAll;
-    const delFondo = pagosConjunto.filter((p) => norm(fondoDelPago(p)) === norm(f.nombre));
+    const delFondoTodo = pagosConjunto.filter((p) => norm(fondoDelPago(p)) === norm(f.nombre));
+    // Por mes: solo los pagos hechos en ese mes (por fecha del pago).
+    const delFondo = filtroMes ? pagosDelMes(delFondoTodo, filtroMes) : delFondoTodo;
     const ref = (u: any): UnidadRef => ({
       usuario: String(u.usuario), nombre: String(u.nombre || u.usuario), unidad: String(u.parcela || ''), telefono: String(u.phone || ''), tarifaId: u.tarifaId,
     });
@@ -2021,7 +2024,7 @@ export class PaymentsService {
     const porUsuario = new Map(usuarios.map((u: any) => [norm(u.usuario), ref(u)]));
     let filasCuotas: any[] | undefined;
     let esperado = 0;
-    if (f.modalidad === 'obligatorio') {
+    if (f.modalidad === 'obligatorio' && !filtroMes) {
       const r: any = resumenObligatorioConjunto(f, props, (usr) => this.pagosDeUsuario(pagosConjunto, usr), hoy);
       filasCuotas = r.filas;
       esperado = Number(r.esperado) || 0;
@@ -2036,7 +2039,9 @@ export class PaymentsService {
         : f.modalidad === 'voluntario'
           ? `Voluntario${sugerido ? ` · aporte sugerido ${dinero(sugerido)} por unidad` : ''}`
           : `Aporte libre${sugerido ? ` · sugerido ${dinero(sugerido)}` : ''}`;
-    const meta = f.modalidad === 'obligatorio' ? esperado : Number(f.metaAnual) || Number(f.metaMensual) || 0;
+    const meta = filtroMes
+      ? metaDelMes(f, filtroMes, props.length)
+      : f.modalidad === 'obligatorio' ? esperado : Number(f.metaAnual) || Number(f.metaMensual) || 0;
     const filas = aportesPorPropietario(props, delFondo, { filasCuotas, nombreDe: (u) => porUsuario.get(norm(u)) });
     const pagos = delFondo
       .map((p: any) => {
@@ -2051,7 +2056,7 @@ export class PaymentsService {
         };
       })
       .sort((a, b) => b.fecha.localeCompare(a.fecha));
-    return { fondo: String(f.nombre), modalidad: String(f.modalidad || 'libre'), meta, descripcion, hoy, filas, pagos };
+    return { fondo: String(f.nombre), modalidad: String(f.modalidad || 'libre'), meta, descripcion, hoy, filas, pagos, mes: filtroMes, periodo: filtroMes ? nombreMes(filtroMes) : '' };
   }
 
   async getRecaudosResumen(conjunto: string, isSuperAdmin = false) {

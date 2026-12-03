@@ -18,6 +18,8 @@ export interface DatosAportesPdf {
   meta: number;
   /** Texto bajo el título, p. ej. "Voluntario · aporte sugerido $25.000 por unidad". */
   descripcion: string;
+  /** Si se exporta un solo mes: "Diciembre 2026". Vacío = todo el recaudo. */
+  periodo?: string;
 }
 
 const C = {
@@ -63,7 +65,7 @@ export function participacion(filas: FilaAporte[]) {
 
 export function pdfAportesRecaudo(d: DatosAportesPdf): Buffer {
   const W = 612, H = 792, M = 40;
-  const doc = new PdfDoc({ ancho: W, alto: H, fuentes: [R, S, B], titulo: `Aportes · ${d.fondo} · ${d.conjunto}` });
+  const doc = new PdfDoc({ ancho: W, alto: H, fuentes: [R, S, B], titulo: `Aportes · ${d.fondo}${d.periodo ? ` · ${d.periodo}` : ''} · ${d.conjunto}` });
   const fondoPagina = () => doc.rect(0, 0, W, H, { fill: C.bg });
   const pie = () => {
     doc.texto(M, 22, `Generado por GoPase el ${d.hoy} · ${d.conjunto}`, R, 8, C.muted);
@@ -73,7 +75,7 @@ export function pdfAportesRecaudo(d: DatosAportesPdf): Buffer {
     pie();
     doc.nuevaPagina();
     fondoPagina();
-    doc.texto(M, H - 34, doc.ajustar(`${d.fondo} · ${d.conjunto}`, S, 9, W - 2 * M), S, 9, C.muted);
+    doc.texto(M, H - 34, doc.ajustar(`${d.fondo}${d.periodo ? ` · ${d.periodo}` : ''} · ${d.conjunto}`, S, 9, W - 2 * M), S, 9, C.muted);
     return H - 56;
   };
   const pill = (xDer: number, yMid: number, [t, bg, fg]: [string, Rgb, Rgb]) => {
@@ -119,7 +121,8 @@ export function pdfAportesRecaudo(d: DatosAportesPdf): Buffer {
   doc.texto(M + 34, H - 59, doc.ajustar(d.conjunto, R, 9, 300), R, 9, C.muted);
   doc.texto(W - M, H - 47, `Corte al ${d.hoy}`, R, 9, C.muted, 'der');
 
-  doc.texto(M, H - 98, 'APORTES POR PROPIETARIO', S, 9, C.muted);
+  const enMes = d.periodo ? ` en ${d.periodo.toLowerCase()}` : '';
+  doc.texto(M, H - 98, d.periodo ? `APORTES DE ${d.periodo.toUpperCase()}` : 'APORTES POR PROPIETARIO · TODO EL RECAUDO', S, 9, C.muted);
   doc.texto(M, H - 122, doc.ajustar(d.fondo, B, 22, W - 2 * M), B, 22, C.text);
   if (d.descripcion) doc.texto(M, H - 138, doc.ajustar(d.descripcion, R, 10, W - 2 * M), R, 10, C.muted);
 
@@ -127,7 +130,7 @@ export function pdfAportesRecaudo(d: DatosAportesPdf): Buffer {
   const enRevision = d.filas.reduce((s, f) => s + (f.enRevision || 0), 0);
   const p = participacion(d.filas);
   const kpis: Array<[string, string, string]> = [
-    ['Recaudado', dinero(total), d.meta > 0 ? `${Math.round((total * 100) / d.meta)}% de ${dinero(d.meta)}` : 'aportado a la fecha'],
+    ['Recaudado', dinero(total), d.meta > 0 ? `${Math.round((total * 100) / d.meta)}% de ${dinero(d.meta)}` : d.periodo ? 'aportado en el mes' : 'aportado a la fecha'],
     ['Aportaron', `${p.aportaron} de ${p.total}`, `propietarios (${p.pct}%)`],
     ['En revisión', dinero(enRevision), 'por confirmar'],
     ['Sin aportar', String(p.sin), 'propietarios'],
@@ -144,7 +147,7 @@ export function pdfAportesRecaudo(d: DatosAportesPdf): Buffer {
   // Participación: cuántos propietarios aportaron del total.
   const yp = y0 - 84;
   doc.roundRect(M, yp - 62, W - 2 * M, 62, 10, { fill: C.card, stroke: C.line });
-  doc.texto(M + 14, yp - 20, `${p.aportaron} de ${p.total} propietarios han aportado`, B, 12, C.text);
+  doc.texto(M + 14, yp - 20, doc.ajustar(`${p.aportaron} de ${p.total} propietarios ${d.periodo ? 'aportaron' : 'han aportado'}${enMes}`, B, 12, W - 2 * M - 80), B, 12, C.text);
   doc.texto(W - M - 14, yp - 20, `${p.pct}%`, B, 12, C.text, 'der');
   const bx = M + 14, bw = W - 2 * M - 28, by = yp - 36;
   doc.roundRect(bx, by, bw, 8, 4, { fill: C.line });
@@ -167,7 +170,7 @@ export function pdfAportesRecaudo(d: DatosAportesPdf): Buffer {
   });
 
   // Por propietario
-  let y = seccion(yp - 92, `Por propietario · ${p.aportaron} de ${p.total} aportaron`, 'Aportado = pagos confirmados y abonos. Ordenado de mayor a menor aporte.');
+  let y = seccion(yp - 92, `Por propietario · ${p.aportaron} de ${p.total} aportaron`, d.periodo ? `Aportado = pagos confirmados y abonos hechos${enMes}. De mayor a menor aporte.` : 'Aportado = pagos confirmados y abonos. Ordenado de mayor a menor aporte.');
   const orden = { aporto: 0, revision: 1, sin: 2 } as const;
   const propietarios = [...d.filas].sort((a, b) => orden[estadoDeFila(a)] - orden[estadoDeFila(b)] || b.aportado - a.aportado || a.nombre.localeCompare(b.nombre));
   y = filas(y, propietarios.map((f) => {
@@ -189,7 +192,7 @@ export function pdfAportesRecaudo(d: DatosAportesPdf): Buffer {
 
   // Detalle de pagos
   if (y < 160) y = nuevaPagina();
-  y = seccion(y, 'Detalle de pagos', 'Cada pago registrado en este recaudo, del más reciente al más antiguo.');
+  y = seccion(y, 'Detalle de pagos', d.periodo ? `Pagos registrados${enMes}, del más reciente al más antiguo.` : 'Cada pago registrado en este recaudo, del más reciente al más antiguo.');
   if (d.pagos.length) {
     y = filas(y, d.pagos.map((pg) => ({
       t: String(pg.propietario || '').toUpperCase(),
@@ -198,7 +201,7 @@ export function pdfAportesRecaudo(d: DatosAportesPdf): Buffer {
       monto: pg.valor,
     })));
   } else {
-    doc.texto(M, y - 8, 'Aún no hay pagos registrados en este recaudo.', R, 10, C.muted);
+    doc.texto(M, y - 8, d.periodo ? `No hay pagos registrados${enMes}.` : 'Aún no hay pagos registrados en este recaudo.', R, 10, C.muted);
   }
 
   pie();

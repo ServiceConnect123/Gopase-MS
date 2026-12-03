@@ -33,3 +33,13 @@ test('obligatorio: agrega cuotas pagadas, faltante y deuda vencida', () => {
   assert.strictEqual(caro.cuotasPagadas, '1 de 3');
   assert.strictEqual(caro.deudaVencida, 30000);
 });
+
+test('por mes: filtra pagos, nombra el mes y calcula la meta del mes', () => {
+  assert.strictEqual(R.esMes('2026-12'), true);
+  assert.strictEqual(R.esMes('2026-13'), false);
+  assert.strictEqual(R.nombreMes('2026-12'), 'Diciembre 2026');
+  assert.deepStrictEqual(R.pagosDelMes(pagos, '2026-11').map((p) => p.valor), ['20000']);
+  const oblig = { modalidad: 'obligatorio', cuotas: [{ vence: '2026-12-10', valor: 30000 }, { vence: '2027-01-10', valor: 30000 }] };
+  assert.strictEqual(R.metaDelMes(oblig, '2026-12', 3), 90000);
+  assert.strictEqual(R.metaDelMes({ modalidad: 'voluntario', metaMensual: 500000 }, '2026-12', 3), 500000);
+});

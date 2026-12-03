@@ -75,3 +75,33 @@ export function aportesPorPropietario(
   }
   return Array.from(filas.values()).sort((a, b) => b.aportado - a.aportado || a.nombre.localeCompare(b.nombre));
 }
+
+const MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+
+/** "2026-12" → true. */
+export function esMes(mes: unknown): mes is string {
+  return /^\d{4}-(0[1-9]|1[0-2])$/.test(String(mes ?? ''));
+}
+
+/** "2026-12" → "Diciembre 2026". */
+export function nombreMes(mes: string): string {
+  if (!esMes(mes)) return '';
+  return `${MESES[Number(mes.slice(5, 7)) - 1]} ${mes.slice(0, 4)}`;
+}
+
+/** Pagos con fecha dentro del mes (por fecha del pago). */
+export function pagosDelMes<T extends { fecha?: unknown }>(pagos: T[], mes: string): T[] {
+  return pagos.filter((p) => String(p?.fecha ?? '').slice(0, 7) === mes);
+}
+
+/**
+ * Meta del mes: voluntario/libre → meta mensual; obligatorio → las cuotas que
+ * vencen ese mes por el número de unidades.
+ */
+export function metaDelMes(fondo: any, mes: string, unidades: number): number {
+  if (fondo?.modalidad === 'obligatorio') {
+    const plan: any[] = Array.isArray(fondo?.cuotas) ? fondo.cuotas : [];
+    return plan.filter((c) => String(c?.vence ?? '').slice(0, 7) === mes).reduce((s, c) => s + (Number(c?.valor) || 0), 0) * unidades;
+  }
+  return Number(fondo?.metaMensual) || 0;
+}

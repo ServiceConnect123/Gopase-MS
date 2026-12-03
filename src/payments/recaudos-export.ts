@@ -83,7 +83,7 @@ export async function excelBalancesRecaudos(resumen: any, opts: { conjunto: stri
 
 /** Excel de un tipo de recaudo: cuánto ha aportado cada propietario y sus pagos. */
 export async function excelAportesRecaudo(
-  data: { fondo: string; modalidad: string; hoy: string; filas: any[]; pagos: any[] },
+  data: { fondo: string; modalidad: string; hoy: string; filas: any[]; pagos: any[]; periodo?: string },
   opts: { conjunto: string },
 ): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
@@ -131,7 +131,7 @@ export async function excelAportesRecaudo(
   });
   total.font = { bold: true };
   ws.addRow({});
-  ws.addRow({ nombre: `${opts.conjunto} · ${data.fondo} · generado el ${data.hoy} desde GoPase. Aportado = pagos confirmados y abonos.` });
+  ws.addRow({ nombre: `${opts.conjunto} · ${data.fondo} · ${data.periodo ? `aportes de ${data.periodo}` : 'todo el recaudo'} · generado el ${data.hoy} desde GoPase. Aportado = pagos confirmados y abonos.` });
 
   const wp = wb.addWorksheet('Pagos');
   wp.columns = [
