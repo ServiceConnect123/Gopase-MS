@@ -18,12 +18,13 @@ import { FirebaseService } from '../firebase/firebase.service';
 import { assertConjuntoPermitido, esSuperAdmin, WspAccessGuard, WspRoles } from '../auth/wsp-access.guard';
 import { esPersonal } from '../auth/user-admin.rules';
 import { generateReceiptPng } from '../notifications/receipt-image.generator';
-import { PagadoPor, pagadoPorInquilino, puedePagarPorCuenta } from '../tenants/tenant-rules';
+import { hoyISO, PagadoPor, pagadoPorInquilino, puedePagarPorCuenta } from '../tenants/tenant-rules';
 import { ApiBody, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { PaymentsService } from './payments.service';
 import { excelAportesRecaudo, excelBalancesRecaudos } from './recaudos-export';
 import { pdfAportesRecaudo } from './pdf/aportes-pdf';
 import { pdfEstadoPagos } from './pdf/estado-pagos-pdf';
+import { pdfInformeMes } from './pdf/informe-mes-pdf';
 import { PaymentsImportService } from './payments-import.service';
 import {
   alcanceDePagos,
@@ -292,6 +293,38 @@ export class PaymentsController {
       year ? parseInt(year, 10) : new Date().getFullYear(),
     );
     return { success: true, data };
+  }
+
+  @ApiOperation({
+    summary: 'Informe del mes (ingresos y gastos) en PDF',
+    description: 'Recibe las líneas del mes tal como las muestra Finanzas (para que las cifras coincidan con la pantalla) y devuelve el PDF en base64. Solo la administración.',
+  })
+  @Post('informe-mes-pdf')
+  async informeMesPdf(
+    @Req() req: any,
+    @Body() body: { conjunto?: string; periodo?: string; ingresos?: any[]; ingresosExtra?: any[]; gastos?: any[] },
+  ) {
+    const alcance = await alcanceDePagos(req, this.firebase, { conjunto: body?.conjunto }, { soloPersonal: true });
+    const periodo = String(body?.periodo || '').trim().slice(0, 40);
+    if (!periodo) throw new BadRequestException('Indica el mes del informe.');
+    const lista = (v: unknown) => (Array.isArray(v) ? v.slice(0, 5000) : []);
+    const txt = (v: unknown, max = 200) => String(v ?? '').slice(0, max);
+    const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+    const pdf = pdfInformeMes({
+      conjunto: alcance.conjunto || 'GoPase',
+      periodo,
+      generadoEl: hoyISO(),
+      ingresos: lista(body?.ingresos).map((i: any) => ({ nombre: txt(i?.nombre, 120), concepto: txt(i?.concepto, 120), fondo: txt(i?.fondo, 80), valor: num(i?.valor) })),
+      ingresosExtra: lista(body?.ingresosExtra).map((i: any) => ({ descripcion: txt(i?.descripcion), fecha: txt(i?.fecha, 10), monto: num(i?.monto) })),
+      gastos: lista(body?.gastos).map((g: any) => ({ descripcion: txt(g?.descripcion, 400), fecha: txt(g?.fecha, 10), monto: num(g?.monto), categoria: txt(g?.categoria, 60) })),
+    });
+    const slug = (v: string) => String(v || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    return {
+      success: true,
+      fileName: `informe_${slug(periodo)}_${slug(alcance.conjunto || 'conjunto')}.pdf`,
+      mimeType: 'application/pdf',
+      base64: pdf.toString('base64'),
+    };
   }
 
   @ApiOperation({

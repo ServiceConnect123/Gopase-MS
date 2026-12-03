@@ -71,6 +71,25 @@ export class PdfDoc {
     return aWinAnsi(texto).reduce((s, b) => s + (b >= 32 ? f.widths[b - 32] : 0), 0) * size / 1000;
   }
 
+  /** Parte el texto en líneas que caben en maxAncho (máximo maxLineas; la última se recorta con "…"). */
+  envolver(texto: string, f: FuentePdf, size: number, maxAncho: number, maxLineas = 3): string[] {
+    const palabras = String(texto ?? '').replace(/\s+/g, ' ').trim().split(' ');
+    const lineas: string[] = [];
+    let actual = '';
+    for (const p of palabras) {
+      const prueba = actual ? `${actual} ${p}` : p;
+      if (this.ancho_(prueba, f, size) <= maxAncho || !actual) actual = prueba;
+      else { lineas.push(actual); actual = p; }
+    }
+    if (actual) lineas.push(actual);
+    if (lineas.length > maxLineas) {
+      const corte = lineas.slice(0, maxLineas);
+      corte[maxLineas - 1] = this.ajustar(lineas.slice(maxLineas - 1).join(' '), f, size, maxAncho);
+      return corte;
+    }
+    return lineas.map((l) => this.ajustar(l, f, size, maxAncho));
+  }
+
   /** Recorta el texto con "…" si no cabe en maxAncho. */
   ajustar(texto: string, f: FuentePdf, size: number, maxAncho: number): string {
     if (this.ancho_(texto, f, size) <= maxAncho) return texto;
