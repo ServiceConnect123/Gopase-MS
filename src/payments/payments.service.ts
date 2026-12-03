@@ -1196,8 +1196,10 @@ export class PaymentsService {
   //
   // Reglas (definidas con el negocio):
   //  - Se puede pagar hasta DICIEMBRE DEL AÑO SIGUIENTE.
-  //  - Los meses se pagan SEGUIDOS, empezando por el más antiguo pendiente
-  //    (aplica igual al propietario y al admin).
+  //  - Los meses de ADMINISTRACIÓN (fondo por defecto) se pagan SEGUIDOS,
+  //    empezando por el más antiguo pendiente (aplica igual al propietario y al admin).
+  //  - Los tipos de recaudo EXTRA (cualquier otro fondo) se pueden pagar en
+  //    cualquier mes, sin control de meses vencidos: sin orden y con saltos.
   //  - Un mes pagado o en revisión no se puede volver a registrar.
   //  - Los meses futuros se cobran con la cuota vigente (si la cuota cambia,
   //    la administración ajusta la diferencia).
@@ -1258,6 +1260,8 @@ export class PaymentsService {
     primeroPagable: { anio: number; mes: string } | null;
     pagadoHasta: { anio: number; mes: string } | null;
     maxAnio: number;
+    /** true en recaudos extra: los meses se eligen sueltos, sin orden. */
+    libre: boolean;
   }> {
     const hoy = new Date();
     const curY = hoy.getFullYear();
@@ -1308,7 +1312,14 @@ export class PaymentsService {
       primeroPagable: primero === null ? null : aPer(primero),
       pagadoHasta: pagadoHastaIdx >= inicio ? aPer(pagadoHastaIdx) : null,
       maxAnio: curY + 1,
+      libre: this.esRecaudoExtra(fondo),
     };
+  }
+
+  /** Recaudo extra = cualquier fondo distinto al de Administración (el por defecto). */
+  private esRecaudoExtra(fondo?: string): boolean {
+    const f = String(fondo || DEFAULT_FUND_NAME).trim().toLowerCase();
+    return f !== DEFAULT_FUND_NAME.toLowerCase();
   }
 
   /**
@@ -1341,6 +1352,10 @@ export class PaymentsService {
       const est = porIdx.get(i);
       if (est === 'pagado' || est === 'revision') return { ok: false, message: `${nombre(i)} ya está pagado o en revisión.` };
       if (est === 'noAplica' || est === undefined) return { ok: false, message: `${nombre(i)} no se puede pagar.` };
+    }
+    // Recaudos extra: cualquier mes, sin exigir meses seguidos ni el más antiguo pendiente.
+    if (info.libre) {
+      return { ok: true, periodos: unicos.map((i) => ({ mes: PaymentsService.MESES_ES[i % 12], anio: Math.floor(i / 12) })) };
     }
     for (let k = 1; k < unicos.length; k++) {
       if (unicos[k] !== unicos[k - 1] + 1) return { ok: false, message: 'Los meses deben ser seguidos, sin saltos.' };
