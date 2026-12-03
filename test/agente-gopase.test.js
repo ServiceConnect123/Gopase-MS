@@ -163,3 +163,54 @@ test('el prompt da el enlace de ingreso y prohíbe compartir credenciales', () =
   // Sin URL configurada no se inventa ninguna.
   assert.doesNotMatch(R.promptAgente({ contexto: 'x', historial: [], mensaje: 'y', hoy: 'z' }), /Ingreso a la app:/);
 });
+
+// ---------------------------------------------------------------------------
+// Salud del número global (alertas al superadmin)
+// ---------------------------------------------------------------------------
+const H = 3_600_000;
+const OP = { sinMensajesMs: 24 * H, maxCaidasHora: 6, silencioCaidasMs: 3 * H };
+
+test('salud: avisa una vez si está conectado y sin chats privados 24 h, y se rearma al llegar uno', () => {
+  const t0 = 1_000 * H;
+  const s = { conectado: true, ultimoPrivado: t0, caidas: [] };
+  let r = R.revisarSaludGlobal(s, R.ESTADO_SALUD_INICIAL, t0 + 23 * H, OP);
+  assert.strictEqual(r.avisos.length, 0);
+  r = R.revisarSaludGlobal(s, r.estado, t0 + 25 * H, OP);
+  assert.strictEqual(r.avisos.length, 1);
+  assert.match(r.avisos[0], /no ha recibido ningún chat privado en 25 h/);
+  assert.match(r.avisos[0], /Dispositivos vinculados/);
+  // No se repite.
+  r = R.revisarSaludGlobal(s, r.estado, t0 + 40 * H, OP);
+  assert.strictEqual(r.avisos.length, 0);
+  // Llega un mensaje: se rearma y vuelve a avisar 24 h después.
+  const s2 = { ...s, ultimoPrivado: t0 + 41 * H };
+  r = R.revisarSaludGlobal(s2, r.estado, t0 + 42 * H, OP);
+  assert.strictEqual(r.avisos.length, 0);
+  assert.strictEqual(r.estado.sinMensajesDesde, 0);
+  r = R.revisarSaludGlobal(s2, r.estado, t0 + 66 * H, OP);
+  assert.strictEqual(r.avisos.length, 1);
+});
+
+test('salud: sin conexión o con el aviso apagado no se manda "sin mensajes"', () => {
+  const s = { conectado: false, ultimoPrivado: 0, caidas: [] };
+  assert.strictEqual(R.revisarSaludGlobal(s, R.ESTADO_SALUD_INICIAL, 100 * H, OP).avisos.length, 0);
+  const on = { ...s, conectado: true };
+  assert.strictEqual(R.revisarSaludGlobal(on, R.ESTADO_SALUD_INICIAL, 100 * H, { ...OP, sinMensajesMs: 0 }).avisos.length, 0);
+});
+
+test('salud: avisa reconexiones frecuentes (solo la última hora) y se calla 3 h', () => {
+  const t = 500 * H;
+  const caidas = [t - 2 * H, t - 50 * 60_000, t - 40 * 60_000, t - 30 * 60_000, t - 20 * 60_000, t - 10 * 60_000];
+  const s = { conectado: true, ultimoPrivado: t, caidas };
+  // 5 caídas en la última hora (la de hace 2 h no cuenta): no avisa.
+  let r = R.revisarSaludGlobal(s, R.ESTADO_SALUD_INICIAL, t, OP);
+  assert.strictEqual(r.avisos.length, 0);
+  const s6 = { ...s, caidas: [...caidas, t - 60_000] };
+  r = R.revisarSaludGlobal(s6, r.estado, t, OP);
+  assert.strictEqual(r.avisos.length, 1);
+  assert.match(r.avisos[0], /se cayó 6 veces en la última hora/);
+  r = R.revisarSaludGlobal(s6, r.estado, t + H, OP);
+  assert.strictEqual(r.avisos.length, 0);
+  r = R.revisarSaludGlobal({ ...s6, caidas: s6.caidas.map((x) => x + 3 * H) }, r.estado, t + 3 * H, OP);
+  assert.strictEqual(r.avisos.length, 1);
+});

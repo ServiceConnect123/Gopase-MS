@@ -235,6 +235,9 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
   private readonly temporales = new TemporalesPorChat();
   /** Agente de GoPase: mensajes privados al número global. */
   private manejadorAgente: ((m: MensajeAgente) => Promise<void>) | null = null;
+  /** Salud del número global: último chat privado recibido y caídas recientes (ver `saludGlobal`). */
+  private ultimoPrivadoGlobal = Date.now();
+  private caidasGlobal: number[] = [];
 
   /** Fotos sin #pago recientes (solo referencia, en memoria, 5 min) por si el #pago llega aparte. */
   /** Comprobantes sin pie que esperan el texto del remitente (unidad, mes). */
@@ -861,6 +864,10 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
 
       if (connection === 'close') {
         session.ready = false;
+        if (session.key === WhatsappService.DEFAULT_KEY) {
+          const t = Date.now();
+          this.caidasGlobal = [...this.caidasGlobal.filter((x) => t - x <= 3_600_000), t];
+        }
         // Sesión apagada a propósito (unlink / restauración no vinculada) o
         // proceso apagándose: no reconectar.
         if (session.stopped || this.shuttingDown) return;
@@ -989,6 +996,20 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     this.manejadorAgente = fn;
   }
 
+  /**
+   * Salud del número global para las alertas del agente: si está conectado,
+   * cuándo llegó el último chat privado y cuándo se cayó la conexión (última hora).
+   */
+  saludGlobal(): { conectado: boolean; ultimoPrivado: number; caidas: number[] } {
+    const s = this.sessions.get(WhatsappService.DEFAULT_KEY);
+    const t = Date.now();
+    return {
+      conectado: !!(s && s.ready && s.sock),
+      ultimoPrivado: this.ultimoPrivadoGlobal,
+      caidas: this.caidasGlobal.filter((x) => t - x <= 3_600_000),
+    };
+  }
+
   /** Responde en un chat privado desde el número global de GoPase. */
   async responderGlobal(jid: string, texto: string): Promise<boolean> {
     return this.responder('', jid, texto);
@@ -1074,6 +1095,7 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
       return 'ignorar';
     }
     if (agente && !isJidGroup(from)) {
+      this.ultimoPrivadoGlobal = Date.now();
       this.logger.log(`[agente] Mensaje privado entrante al número global (${from.endsWith('@lid') ? 'lid' : 'pn'}${a.type ? `, ${a.type}` : ''}): se lee.`);
     }
     if (this.colasLectura.get(session.key)?.nodos.length) return 'encolar'; // respeta el orden
