@@ -372,7 +372,7 @@ export class NotificationsController {
       partes.push('Hoy no sale ningún recordatorio.');
     }
     if (vista.omitidos.length) partes.push(`${vista.omitidos.length} omitido${vista.omitidos.length === 1 ? '' : 's'}.`);
-    if (vista.manana.length) partes.push(`${vista.manana.length} quedan para mañana por el cupo diario del número.`);
+    if (vista.manana.length) partes.push(`${vista.manana.length} quedan pendientes por el cupo diario del número: vuelve a enviar mañana y les llegará primero.`);
     return {
       ...r,
       message: r.duplicado ? r.message : partes.join(' '),
