@@ -7,11 +7,13 @@ import { UsersService } from './users.service';
 import { UsersImportService } from './users-import.service';
 import { UsersInviteService } from './users-invite.service';
 import { UsersController } from './users.controller';
+import { AccesosModule } from '../accesos/accesos.module';
 
 @Module({
   imports: [
     FirebaseModule,
     WhatsappModule,
+    AccesosModule,
     JwtModule.registerAsync({
       imports: [ConfigModule],
       inject: [ConfigService],

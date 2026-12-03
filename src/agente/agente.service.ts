@@ -3,6 +3,8 @@ import { FirebaseService } from '../firebase/firebase.service';
 import { PaymentsService } from '../payments/payments.service';
 import { PropertiesService } from '../properties/properties.service';
 import { MensajeAgente, WhatsappService } from '../whatsapp/whatsapp.service';
+import { AccesosService } from '../accesos/accesos.service';
+import { pideAccesos } from '../users/accesos.rules';
 import { generarConIA, hoyColombia, parsearJsonIA } from '../ai/gemini';
 import { frontendUrl } from '../common/app-env';
 import { listaMetodos, metodosPublicos, tarifaDeUsuario } from '../cuota/cuota.rules';
@@ -60,11 +62,19 @@ export class AgenteService implements OnModuleInit, OnModuleDestroy {
     private readonly payments: PaymentsService,
     private readonly properties: PropertiesService,
     private readonly whatsapp: WhatsappService,
+    private readonly accesos: AccesosService,
   ) {}
 
   onModuleInit() {
     if (String(process.env.AGENTE_GOPASE || '').toLowerCase() === 'off') {
-      this.logger.log('Agente de GoPase desactivado (AGENTE_GOPASE=off).');
+      this.logger.log('Agente de GoPase desactivado (AGENTE_GOPASE=off): solo se atiende «quiero mis accesos».');
+      // Aun sin agente, el número global entrega los accesos a quien los pide.
+      this.whatsapp.alRecibirAgente(async (m) => {
+        if (!pideAccesos(m.texto) || m.tieneImagen || !this.firebase.isEnabled()) return;
+        if (this.limitador.registrar(this.chatKey(m.chatJid)) === 'silencio') return;
+        const usuarios = await this.firebase.liveValues<any>('mirror/usuarios');
+        await this.accesos.atenderPedido(m, usuarios);
+      });
       return;
     }
     this.whatsapp.alRecibirAgente((m) => this.recibir(m));
@@ -125,6 +135,14 @@ export class AgenteService implements OnModuleInit, OnModuleDestroy {
   async atender(m: MensajeAgente): Promise<void> {
     if (!this.firebase.isEnabled()) return;
     const usuarios = await this.firebase.liveValues<any>('mirror/usuarios');
+    // «Quiero mis accesos»: se responde con el usuario y un enlace de
+    // activación, también a números no registrados (para decirles qué hacer).
+    if (pideAccesos(m.texto) && !m.tieneImagen) {
+      const lim = this.limitador.registrar(this.chatKey(m.chatJid));
+      if (lim === 'silencio') return;
+      await this.accesos.atenderPedido(m, usuarios);
+      return;
+    }
     const usuario = usuarioPorTelefono(usuarios, m.telefono);
     // Números desconocidos no se atienden. El superadmin es quien responde: tampoco.
     // Solo los últimos 4 dígitos en los logs (sin datos personales completos).

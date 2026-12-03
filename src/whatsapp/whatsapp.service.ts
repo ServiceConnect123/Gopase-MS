@@ -1010,6 +1010,13 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  /** Número (solo dígitos) del WhatsApp global vinculado, o '' si no está conectado. */
+  numeroGlobal(): string {
+    const s = this.sessions.get(WhatsappService.DEFAULT_KEY);
+    const id = String((s?.sock as any)?.user?.id || '');
+    return id.split('@')[0].split(':')[0].replace(/\D/g, '');
+  }
+
   /** Responde en un chat privado desde el número global de GoPase. */
   async responderGlobal(jid: string, texto: string): Promise<boolean> {
     return this.responder('', jid, texto);

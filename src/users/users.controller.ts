@@ -3,6 +3,7 @@ import { ApiBody, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { UsersService, UserDTO } from './users.service';
 import { UsersImportService } from './users-import.service';
 import { UsersInviteService } from './users-invite.service';
+import { AccesosService } from '../accesos/accesos.service';
 import { Public } from '../auth/public.decorator';
 import { FirebaseService } from '../firebase/firebase.service';
 import { conjuntoPropioDelRequest } from '../auth/conjunto-scope';
@@ -22,6 +23,7 @@ export class UsersController {
     private readonly usersImport: UsersImportService,
     private readonly usersInvite: UsersInviteService,
     private readonly firebase: FirebaseService,
+    private readonly accesos: AccesosService,
   ) {}
 
   // ==========================================================================
@@ -218,6 +220,42 @@ export class UsersController {
 
   private actor(req: any): string {
     return String(req?.user?.sub || req?.user?.usuario || 'admin');
+  }
+
+  // ==========================================================================
+  // Accesos: el residente escribe al WhatsApp global y activa su cuenta
+  // ==========================================================================
+
+  @ApiOperation({ summary: 'Página de activación: datos del enlace (público).' })
+  @Public()
+  @Get('activacion/:token')
+  async verActivacion(@Param('token') token: string) {
+    return this.accesos.verToken(token || '');
+  }
+
+  @ApiOperation({ summary: 'Página de activación: crea la clave con el enlace de un solo uso (público).' })
+  @Public()
+  @Post('activacion/:token')
+  async activar(@Param('token') token: string, @Body() body: { clave?: string }) {
+    return this.accesos.activar(token || '', String(body?.clave || ''));
+  }
+
+  @ApiOperation({ summary: 'Kit de accesos del conjunto (admin): enlace wa.me, mensaje para el grupo, links y seguimiento.' })
+  @Get('accesos/kit')
+  async kitAccesos(@Req() req: any, @Query('conjunto') conjunto?: string) {
+    const c = await this.conjuntoAdmin(req, conjunto);
+    const [usuarios, conSesion] = await Promise.all([
+      this.users.list(c),
+      this.usersInvite.usuariosConSesion().catch(() => new Set<string>()),
+    ]);
+    return this.accesos.kit(c, usuarios, conSesion);
+  }
+
+  @ApiOperation({ summary: 'Links informativos que se agregan a los accesos del conjunto (admin).' })
+  @Put('accesos/config')
+  async configAccesos(@Req() req: any, @Body() body: { conjunto?: string; links?: unknown }) {
+    const c = await this.conjuntoAdmin(req, body?.conjunto);
+    return this.accesos.guardarConfig(c, body?.links);
   }
 
   @ApiOperation({ summary: 'Envío masivo de usuario y clave: cuántos lo recibirían y estado del último envío (admin).' })
