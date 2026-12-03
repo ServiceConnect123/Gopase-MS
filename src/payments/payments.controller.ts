@@ -6,6 +6,7 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  NotFoundException,
   Param,
   Post,
   Put,
@@ -20,7 +21,7 @@ import { generateReceiptPng } from '../notifications/receipt-image.generator';
 import { PagadoPor, pagadoPorInquilino, puedePagarPorCuenta } from '../tenants/tenant-rules';
 import { ApiBody, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { PaymentsService } from './payments.service';
-import { excelBalancesRecaudos } from './recaudos-export';
+import { excelAportesRecaudo, excelBalancesRecaudos } from './recaudos-export';
 import { PaymentsImportService } from './payments-import.service';
 import {
   alcanceDePagos,
@@ -569,6 +570,28 @@ export class PaymentsController {
     const personal = !req?.user || esSuperAdmin(req) || esPersonal(req.user.rol);
     const data = await this.payments.getCobrosExtra(u, { incluirOcultos: personal });
     return { success: true, data };
+  }
+
+  @ApiOperation({
+    summary: 'Excel de un tipo de recaudo: cuánto ha aportado cada propietario y sus pagos',
+    description: 'Se descarga desde "Ver detalle" del recaudo. Solo la administración.',
+  })
+  @ApiQuery({ name: 'conjunto', required: false })
+  @ApiQuery({ name: 'fondo', required: true })
+  @Get('recaudo-aportes-export')
+  async recaudoAportesExport(@Req() req: any, @Query('fondo') fondo: string, @Query('conjunto') conjunto?: string, @Query('superAdmin') superAdmin?: string) {
+    if (!String(fondo || '').trim()) throw new BadRequestException('Indica el tipo de recaudo.');
+    const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, { soloPersonal: true });
+    const data = await this.payments.aportesDeRecaudo(alcance.conjunto, fondo, alcance.isSuperAdmin);
+    if (!data) throw new NotFoundException('No existe ese tipo de recaudo en el conjunto.');
+    const buffer = await excelAportesRecaudo(data, { conjunto: alcance.conjunto || 'GoPase' });
+    const slug = (v: string) => String(v || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    return {
+      success: true,
+      fileName: `aportes_${slug(data.fondo)}_${slug(alcance.conjunto || 'conjunto')}.xlsx`,
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      base64: buffer.toString('base64'),
+    };
   }
 
   @ApiOperation({ summary: 'Admin: resumen por tipo de recaudo (avance, matriz por cuotas, deudores de cobros extra)' })

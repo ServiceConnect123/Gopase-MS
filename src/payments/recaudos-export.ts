@@ -80,3 +80,71 @@ export async function excelBalancesRecaudos(resumen: any, opts: { conjunto: stri
 
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
+
+/** Excel de un tipo de recaudo: cuánto ha aportado cada propietario y sus pagos. */
+export async function excelAportesRecaudo(
+  data: { fondo: string; modalidad: string; hoy: string; filas: any[]; pagos: any[] },
+  opts: { conjunto: string },
+): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'GoPase';
+  wb.created = new Date();
+  const obligatorio = data.modalidad === 'obligatorio';
+  const estilo = (ws: ExcelJS.Worksheet) => {
+    ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A5F' } };
+    ws.views = [{ state: 'frozen', ySplit: 1 }];
+  };
+
+  const ws = wb.addWorksheet('Por propietario');
+  ws.columns = [
+    { header: 'Propietario', key: 'nombre', width: 28 },
+    { header: 'Unidad', key: 'unidad', width: 14 },
+    { header: 'Teléfono', key: 'telefono', width: 15 },
+    { header: 'Aportado', key: 'aportado', width: 16, style: { numFmt: MONEDA } },
+    { header: 'N.º de pagos', key: 'pagos', width: 12 },
+    { header: 'En revisión', key: 'enRevision', width: 15, style: { numFmt: MONEDA } },
+    { header: 'Último pago', key: 'ultimoPago', width: 13 },
+    ...(obligatorio
+      ? [
+        { header: 'Cuotas pagadas', key: 'cuotasPagadas', width: 14 },
+        { header: 'Falta por pagar', key: 'faltante', width: 16, style: { numFmt: MONEDA } },
+        { header: 'Cuotas vencidas', key: 'cuotasVencidas', width: 15 },
+        { header: 'Deuda vencida', key: 'deudaVencida', width: 16, style: { numFmt: MONEDA } },
+      ]
+      : []),
+  ];
+  estilo(ws);
+  data.filas.forEach((f) => ws.addRow(f));
+  const aportaron = data.filas.filter((f) => f.aportado > 0).length;
+  const total = ws.addRow({
+    nombre: `Total (${aportaron} de ${data.filas.length} aportaron)`,
+    aportado: data.filas.reduce((s, f) => s + (f.aportado || 0), 0),
+    pagos: data.filas.reduce((s, f) => s + (f.pagos || 0), 0),
+    enRevision: data.filas.reduce((s, f) => s + (f.enRevision || 0), 0),
+    ...(obligatorio
+      ? {
+        faltante: data.filas.reduce((s, f) => s + (f.faltante || 0), 0),
+        deudaVencida: data.filas.reduce((s, f) => s + (f.deudaVencida || 0), 0),
+      }
+      : {}),
+  });
+  total.font = { bold: true };
+  ws.addRow({});
+  ws.addRow({ nombre: `${opts.conjunto} · ${data.fondo} · generado el ${data.hoy} desde GoPase. Aportado = pagos confirmados y abonos.` });
+
+  const wp = wb.addWorksheet('Pagos');
+  wp.columns = [
+    { header: 'Fecha', key: 'fecha', width: 12 },
+    { header: 'Propietario', key: 'propietario', width: 28 },
+    { header: 'Unidad', key: 'unidad', width: 14 },
+    { header: 'Concepto', key: 'concepto', width: 36 },
+    { header: 'Estado', key: 'estado', width: 14 },
+    { header: 'Valor', key: 'valor', width: 16, style: { numFmt: MONEDA } },
+  ];
+  estilo(wp);
+  data.pagos.forEach((p) => wp.addRow(p));
+  if (!data.pagos.length) wp.addRow({ concepto: 'Sin pagos registrados.' });
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
