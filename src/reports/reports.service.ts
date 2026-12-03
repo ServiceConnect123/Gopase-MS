@@ -1,5 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
+import { PropertiesService } from '../properties/properties.service';
+import { claveCache, generarConIA, guardarCache, hoyColombia, leerCache, parsearJsonIA, reducirImagen } from '../ai/gemini';
+import { FacturaLeida, leerRespuestaFactura, normalizarCategoria, promptFactura } from './gastos.rules';
 
 /**
  * CRUD de reportes contra Firebase (RTDB mirror/reportes).
@@ -17,7 +20,10 @@ const MIRROR_REPORTES = 'mirror/reportes';
 export class ReportsService {
   private readonly logger = new Logger(ReportsService.name);
 
-  constructor(private readonly firebase: FirebaseService) {}
+  constructor(
+    private readonly firebase: FirebaseService,
+    private readonly properties: PropertiesService,
+  ) {}
 
   private safeKey(raw: unknown): string {
     return String(raw ?? '').trim().replace(/[.#$/\[\]]/g, '_');
@@ -37,6 +43,11 @@ export class ReportsService {
       // Fondo (tipo de recaudo) del que sale el gasto / al que entra el ingreso.
       // Campo NOMBRADO aparte (dato_8 ya es el monto en gastos). Default: Administración.
       fondo: dto.fondo ?? 'Administración',
+      // Gastos: categoría (reportes por categoría), proveedor y soporte (URL de
+      // la factura en Drive). Vacíos en reportes viejos y en los que no son gastos.
+      categoria: normalizarCategoria(dto.categoria),
+      proveedor: String(dto.proveedor ?? '').trim().slice(0, 120),
+      soporte: String(dto.soporte ?? '').trim(),
       _fbWrite: true,
     };
   }
@@ -69,6 +80,9 @@ export class ReportsService {
         dato_9: rest.estado ?? '',
         dato_10: rest.fondo ?? 'Administración',
         fondo: rest.fondo ?? 'Administración',
+        categoria: rest.categoria ?? '',
+        proveedor: rest.proveedor ?? '',
+        soporte: rest.soporte ?? '',
       };
     });
   }
@@ -95,16 +109,49 @@ export class ReportsService {
     try {
       // Merge por campo presente (updateReport suele tocar solo el estado).
       const patch: Record<string, any> = { _fbWrite: true };
-      ['titulo', 'fecha', 'usuario', 'descripcion', 'conjunto', 'tipo', 'ubicacion', 'estado', 'fondo'].forEach((f) => {
+      ['titulo', 'fecha', 'usuario', 'descripcion', 'conjunto', 'tipo', 'ubicacion', 'estado', 'fondo', 'proveedor', 'soporte'].forEach((f) => {
         const v = dto[f] ?? (f === 'usuario' ? dto.autor : undefined);
         if (v !== undefined) patch[f] = v;
       });
+      if (dto.categoria !== undefined) patch.categoria = normalizarCategoria(dto.categoria);
       await ref.update(patch);
       return { success: true, message: 'Reporte actualizado.' };
     } catch (err: any) {
       this.logger.error(`[reports] update ${key} falló: ${err?.message}`);
       return { success: false, message: err?.message || 'No se pudo actualizar el reporte.' };
     }
+  }
+
+  /**
+   * Lee una factura o recibo (foto o PDF) con IA y devuelve los datos para
+   * prellenar el gasto: monto, proveedor, fecha, descripción y categoría. El
+   * administrador los revisa antes de guardar. Usa GOPASE_GEMINI_KEY o la clave
+   * de Gemini del conjunto; nunca se expone al cliente.
+   */
+  async leerFactura(input: { conjunto: string; fileBase64: string }): Promise<
+    { success: true; datos: FacturaLeida } | { success: false; message: string; iaNoDisponible?: boolean }
+  > {
+    if (!input.fileBase64) return { success: false, message: 'Archivo vacío.' };
+    const secrets = await this.properties.getSecretsByConjunto(input.conjunto || '').catch(() => null);
+    const apiKey = String(process.env.GOPASE_GEMINI_KEY || '').trim() || String(secrets?.geminiKey || '').trim();
+    if (!apiKey) return { success: false, message: 'El conjunto no tiene la IA configurada. Registra el gasto manual.' };
+    const img = await reducirImagen(input.fileBase64);
+    const k = claveCache('factura-gasto', img.data);
+    const enCache = leerCache<FacturaLeida>(k);
+    if (enCache) return { success: true, datos: enCache };
+    const r = await generarConIA({
+      apiKey,
+      json: true,
+      timeoutMs: 20000,
+      deadlineMs: 30000,
+      parts: [{ text: promptFactura(hoyColombia()) }, { inlineData: { mimeType: img.mimeType, data: img.data } }],
+    });
+    if (!r.ok) return { success: false, iaNoDisponible: true, message: r.message || 'No se pudo leer la factura. Llena los datos a mano.' };
+    const datos = leerRespuestaFactura(parsearJsonIA<any>(r.text || ''));
+    if (!datos) return { success: false, message: 'No se pudo leer la factura. Llena los datos a mano.' };
+    if (!datos.esFactura) return { success: false, message: 'El archivo no parece una factura o recibo. Revisa la imagen o registra el gasto manual.' };
+    guardarCache(k, datos);
+    return { success: true, datos };
   }
 
   async remove(id: string): Promise<{ success: boolean; message?: string }> {

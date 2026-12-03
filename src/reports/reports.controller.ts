@@ -44,6 +44,22 @@ export class ReportsController {
     return this.reports.create(body);
   }
 
+  @ApiOperation({
+    summary: 'Leer una factura con IA para prellenar un gasto',
+    description: 'Recibe la foto o PDF en base64 y devuelve monto, proveedor, fecha, descripción y categoría. No guarda nada.',
+  })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: { conjunto: { type: 'string' }, fileBase64: { type: 'string' } },
+      required: ['fileBase64'],
+    },
+  })
+  @Post('leer-factura')
+  async leerFactura(@Body() body: any) {
+    return this.reports.leerFactura({ conjunto: String(body?.conjunto || ''), fileBase64: String(body?.fileBase64 || '') });
+  }
+
   @ApiOperation({ summary: 'Editar reporte (merge de campos presentes)' })
   @Put(':id')
   async update(@Param('id') id: string, @Body() body: any) {
