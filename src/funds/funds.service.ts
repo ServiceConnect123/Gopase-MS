@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
+import { fondoTienePagos, modalidadDe, normalizarCobro } from './funds.rules';
 
 /**
  * Tipos de recaudo (fondos) por conjunto, en Firebase RTDB mirror/tipos_recaudo.
@@ -11,6 +12,12 @@ import { FirebaseService } from '../firebase/firebase.service';
  * Campos:
  *   id, conjunto, nombre, esDefault(bool), visibleParaPropietario(bool),
  *   metaMensual(number), cajaPropia(bool), cuentaRecaudo, usoRestringido(bool)
+ *
+ * Configuración de cobro (asistente de 3 pasos, ver funds.rules.ts):
+ *   descripcion, modalidad('obligatorio'|'voluntario'), valorTotal, numCuotas,
+ *   cuotas[{n,vence,valor}], montoSugerido, aplicaA('todas'|'tarifa'|'unidades'),
+ *   tarifas[], unidades[], fechaPrimerCobro, fechaCierre, avisarWhatsapp(bool),
+ *   estado('activo'|'cerrado'), cerradoEn
  */
 const MIRROR_FUNDS = 'mirror/tipos_recaudo';
 
@@ -100,6 +107,13 @@ export class FundsService {
           cajaPropia: rest.esDefault === true ? false : rest.cajaPropia === true,
           cuentaRecaudo: String(rest.cuentaRecaudo ?? '').trim(),
           usoRestringido: rest.esDefault !== true && rest.cajaPropia === true && rest.usoRestringido === true,
+          modalidad: modalidadDe(rest),
+          estado: rest.estado === 'cerrado' ? 'cerrado' : 'activo',
+          descripcion: String(rest.descripcion ?? ''),
+          aplicaA: rest.aplicaA || 'todas',
+          tarifas: Array.isArray(rest.tarifas) ? rest.tarifas : [],
+          unidades: Array.isArray(rest.unidades) ? rest.unidades : [],
+          cuotas: Array.isArray(rest.cuotas) ? rest.cuotas : [],
         };
       })
       // Default primero, luego por nombre.
@@ -117,7 +131,19 @@ export class FundsService {
 
     // Un fondo creado por el admin NUNCA es default (el default solo lo siembra list()).
     const id = String(dto.id || Date.now().toString());
-    const record = this.buildRecord({ ...dto, id, esDefault: false });
+    const record: Record<string, any> = this.buildRecord({ ...dto, id, esDefault: false });
+    // Nombre único en el conjunto (los pagos guardan el fondo por nombre).
+    const existentes = await this.list(String(dto.conjunto));
+    if (existentes.some((f) => this.norm(f.nombre) === this.norm(dto.nombre))) {
+      return { success: false, message: 'Ya existe un tipo de recaudo con ese nombre.' };
+    }
+    // Asistente: modalidad, cuotas, a quién aplica y fechas.
+    if (dto.modalidad !== undefined) {
+      const c = normalizarCobro(dto);
+      if (!c.ok) return { success: false, message: c.message };
+      Object.assign(record, c.patch, { avisarWhatsapp: dto.avisarWhatsapp === true, creadoEn: new Date().toISOString() });
+    }
+    record.estado = 'activo';
     try {
       await this.firebase.db().ref(`${MIRROR_FUNDS}/${this.safeKey(id)}`).set(record);
       const { _fbWrite, ...rest } = record;
@@ -138,8 +164,22 @@ export class FundsService {
     const prev = snap.val() || {};
     try {
       const patch: Record<string, any> = { _fbWrite: true };
-      // El default no se puede renombrar; los demás sí.
-      if (dto.nombre !== undefined && prev.esDefault !== true) patch.nombre = String(dto.nombre);
+      // El default no se puede renombrar; los demás sí, mientras no tengan pagos
+      // (los pagos guardan el fondo por nombre: renombrar los dejaría huérfanos).
+      if (dto.nombre !== undefined && prev.esDefault !== true && this.norm(dto.nombre) !== this.norm(prev.nombre)) {
+        if (await this.tienePagos(prev.nombre, prev.conjunto)) {
+          return { success: false, message: 'Este tipo de recaudo ya tiene pagos: no se puede renombrar.' };
+        }
+        patch.nombre = String(dto.nombre);
+      }
+      // Configuración de cobro. Si cambia el valor, el plan de cuotas se
+      // recalcula: solo afecta lo que no se ha pagado (cada pago guarda su valor).
+      if (dto.modalidad !== undefined && prev.esDefault !== true) {
+        const c = normalizarCobro(dto);
+        if (!c.ok) return { success: false, message: c.message };
+        Object.assign(patch, c.patch);
+      }
+      if (dto.avisarWhatsapp !== undefined) patch.avisarWhatsapp = dto.avisarWhatsapp === true;
       if (dto.visibleParaPropietario !== undefined) patch.visibleParaPropietario = dto.visibleParaPropietario === true;
       if (dto.metaMensual !== undefined) patch.metaMensual = Number(dto.metaMensual) || 0;
       // cajaPropia solo aplica a fondos NO default (Administración = caja general).
@@ -161,8 +201,13 @@ export class FundsService {
     const ref = this.firebase.db().ref(`${MIRROR_FUNDS}/${key}`);
     const snap = await ref.get();
     if (!snap.exists()) return { success: false, message: 'El tipo de recaudo no existe.' };
-    if ((snap.val() || {}).esDefault === true) {
+    const prev = snap.val() || {};
+    if (prev.esDefault === true) {
       return { success: false, message: 'El fondo por defecto (Administración) no se puede eliminar.' };
+    }
+    // Con pagos no se borra: se cierra (queda el historial y sus saldos).
+    if (await this.tienePagos(prev.nombre, prev.conjunto)) {
+      return { success: false, message: 'Este tipo de recaudo ya tiene pagos: ciérralo en lugar de eliminarlo.' };
     }
     try {
       await ref.remove();
@@ -171,5 +216,30 @@ export class FundsService {
       this.logger.error(`[funds] delete ${key} falló: ${err?.message}`);
       return { success: false, message: err?.message || 'No se pudo eliminar.' };
     }
+  }
+
+  /** Cierra (o reabre) un tipo de recaudo: deja de cobrarse, conserva pagos y caja. */
+  async setEstado(id: string, estado: 'activo' | 'cerrado'): Promise<{ success: boolean; message?: string }> {
+    if (!this.firebase.isEnabled()) return { success: false, message: 'Servicio no disponible.' };
+    const key = this.safeKey(id);
+    const ref = this.firebase.db().ref(`${MIRROR_FUNDS}/${key}`);
+    const snap = await ref.get();
+    if (!snap.exists()) return { success: false, message: 'El tipo de recaudo no existe.' };
+    if ((snap.val() || {}).esDefault === true) return { success: false, message: 'Administración no se puede cerrar.' };
+    await ref.update({
+      _fbWrite: true,
+      estado,
+      cerradoEn: estado === 'cerrado' ? new Date().toISOString() : null,
+    });
+    return { success: true, message: estado === 'cerrado' ? 'Tipo de recaudo cerrado.' : 'Tipo de recaudo reabierto.' };
+  }
+
+  /** ¿Hay pagos de este fondo en el conjunto? */
+  private async tienePagos(nombre: string, conjunto: string): Promise<boolean> {
+    const pagos = await this.firebase.liveValues<any>('mirror/pagos');
+    const delConjunto = conjunto
+      ? pagos.filter((p) => !p?.conjunto || this.norm(p.conjunto) === this.norm(conjunto))
+      : pagos;
+    return fondoTienePagos(nombre, delConjunto);
   }
 }

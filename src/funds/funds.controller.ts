@@ -44,7 +44,19 @@ export class FundsController {
     return this.funds.update(id, body);
   }
 
-  @ApiOperation({ summary: 'Eliminar tipo de recaudo (no el por defecto)' })
+  @ApiOperation({ summary: 'Cerrar tipo de recaudo (deja de cobrarse; conserva pagos)' })
+  @Post(':id/cerrar')
+  async cerrar(@Param('id') id: string) {
+    return this.funds.setEstado(id, 'cerrado');
+  }
+
+  @ApiOperation({ summary: 'Reabrir tipo de recaudo cerrado' })
+  @Post(':id/reabrir')
+  async reabrir(@Param('id') id: string) {
+    return this.funds.setEstado(id, 'activo');
+  }
+
+  @ApiOperation({ summary: 'Eliminar tipo de recaudo (no el por defecto, ni uno con pagos)' })
   @Delete(':id')
   async remove(@Param('id') id: string) {
     return this.funds.remove(id);
