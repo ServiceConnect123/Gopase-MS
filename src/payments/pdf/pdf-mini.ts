@@ -108,6 +108,43 @@ export class PdfDoc {
     this.actual.push(p.join(' ') + ` ${o.fill && o.stroke ? 'B' : o.fill ? 'f' : 'S'}`);
   }
 
+  /** Polígono relleno (para gráficos). */
+  poligono(puntos: Array<[number, number]>, fill: Rgb) {
+    if (puntos.length < 3) return;
+    this.relleno(fill);
+    const [p0, ...resto] = puntos;
+    this.actual.push(`${n(p0[0])} ${n(p0[1])} m ${resto.map((p) => `${n(p[0])} ${n(p[1])} l`).join(' ')} h f`);
+  }
+
+  /**
+   * Dona: segmentos [valor, color] en sentido horario desde arriba.
+   * rExt / rInt: radios exterior e interior.
+   */
+  dona(cx: number, cy: number, rExt: number, rInt: number, segmentos: Array<[number, Rgb]>, vacio: Rgb) {
+    const total = segmentos.reduce((s, [v]) => s + Math.max(0, v), 0);
+    const arco = (a0: number, a1: number, color: Rgb) => {
+      const pasos = Math.max(2, Math.ceil(((a1 - a0) / (2 * Math.PI)) * 96));
+      const pts: Array<[number, number]> = [];
+      for (let i = 0; i <= pasos; i++) {
+        const a = a0 + ((a1 - a0) * i) / pasos;
+        pts.push([cx + rExt * Math.sin(a), cy + rExt * Math.cos(a)]);
+      }
+      for (let i = pasos; i >= 0; i--) {
+        const a = a0 + ((a1 - a0) * i) / pasos;
+        pts.push([cx + rInt * Math.sin(a), cy + rInt * Math.cos(a)]);
+      }
+      this.poligono(pts, color);
+    };
+    if (!total) { arco(0, 2 * Math.PI - 1e-4, vacio); return; }
+    let a = 0;
+    for (const [v, color] of segmentos) {
+      if (v <= 0) continue;
+      const da = (2 * Math.PI * v) / total;
+      arco(a, a + da - (da < 2 * Math.PI - 1e-3 ? 0.012 : 1e-4), color);
+      a += da;
+    }
+  }
+
   circulo(cx: number, cy: number, r: number, fill: Rgb) {
     this.roundRect(cx - r, cy - r, 2 * r, 2 * r, r, { fill });
   }

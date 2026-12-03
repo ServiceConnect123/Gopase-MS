@@ -23,6 +23,7 @@ import { ApiBody, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { PaymentsService } from './payments.service';
 import { excelAportesRecaudo, excelBalancesRecaudos } from './recaudos-export';
 import { pdfAportesRecaudo } from './pdf/aportes-pdf';
+import { pdfEstadoPagos } from './pdf/estado-pagos-pdf';
 import { PaymentsImportService } from './payments-import.service';
 import {
   alcanceDePagos,
@@ -291,6 +292,26 @@ export class PaymentsController {
       year ? parseInt(year, 10) : new Date().getFullYear(),
     );
     return { success: true, data };
+  }
+
+  @ApiOperation({
+    summary: 'Reporte "Estado de pagos" en PDF (resumen con gráficos + listado por gravedad)',
+    description: 'Mismos datos que al-dia-report. Solo la administración. Devuelve el PDF en base64.',
+  })
+  @ApiQuery({ name: 'conjunto', required: false })
+  @ApiQuery({ name: 'superAdmin', required: false, type: Boolean })
+  @Get('al-dia-report-pdf')
+  async alDiaReportPdf(@Req() req: any, @Query('conjunto') conjunto?: string, @Query('superAdmin') superAdmin?: string) {
+    const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, { soloPersonal: true });
+    const data = await this.payments.getAlDiaReport(alcance.conjunto, alcance.isSuperAdmin);
+    const pdf = pdfEstadoPagos({ ...data, conjunto: data.conjunto || 'GoPase' });
+    const slug = String(data.conjunto || 'conjunto').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    return {
+      success: true,
+      fileName: `estado_pagos_${slug}_${data.generadoEl}.pdf`,
+      mimeType: 'application/pdf',
+      base64: pdf.toString('base64'),
+    };
   }
 
   @ApiOperation({

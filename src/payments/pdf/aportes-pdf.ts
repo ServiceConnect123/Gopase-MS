@@ -22,12 +22,12 @@ export interface DatosAportesPdf {
   periodo?: string;
 }
 
-const C = {
+export const C = {
   bg: hex('#0F1A30'), card: hex('#121F3A'), line: hex('#22314F'), text: hex('#F3F6FB'), muted: hex('#9AA8C1'),
   tealBg: hex('#183A45'), teal: hex('#5EEAD4'), amberBg: hex('#3A3020'), amber: hex('#FBBF24'),
   redBg: hex('#3B2130'), red: hex('#F87171'), greyBg: hex('#22314F'), accent: hex('#6366F1'),
 };
-const R = DMSANS_REGULAR, S = DMSANS_SEMIBOLD, B = DMSANS_BOLD;
+export const R = DMSANS_REGULAR, S = DMSANS_SEMIBOLD, B = DMSANS_BOLD;
 
 export const dinero = (v: number) => {
   const r = Math.round(Number(v) || 0);
