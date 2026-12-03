@@ -58,3 +58,31 @@ export function linkInformativo(raw: unknown): { ok: true; link: string } | { ok
     return { ok: false, message: 'El link informativo no es válido.' };
   }
 }
+
+export const MAX_LINKS = 5;
+
+/**
+ * Varios links informativos con un título opcional cada uno. Ignora las filas
+ * vacías; si alguno no es válido, lo dice con su número.
+ */
+export function linksInformativos(raw: unknown): { ok: true; links: Array<{ titulo: string; url: string }> } | { ok: false; message: string } {
+  const lista = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const out: Array<{ titulo: string; url: string }> = [];
+  for (const [i, item] of lista.entries()) {
+    const url = typeof item === 'string' ? item : (item as any)?.url;
+    const titulo = typeof item === 'string' ? '' : String((item as any)?.titulo ?? '').trim().slice(0, 60);
+    if (!String(url ?? '').trim()) continue;
+    const l = linkInformativo(url);
+    if (!l.ok) return { ok: false, message: `El link ${i + 1} no es válido.` };
+    out.push({ titulo, url: l.link });
+  }
+  if (out.length > MAX_LINKS) return { ok: false, message: `Puedes agregar hasta ${MAX_LINKS} links.` };
+  return { ok: true, links: out };
+}
+
+/** Bloque del mensaje con los links («ℹ️ Más información:» y uno por línea). */
+export function textoLinks(links: Array<{ titulo: string; url: string }>): string {
+  if (!links.length) return '';
+  if (links.length === 1) return `ℹ️ *Más información${links[0].titulo ? ` (${links[0].titulo})` : ''}:* ${links[0].url}\n\n`;
+  return `ℹ️ *Más información:*\n${links.map((l) => `• ${l.titulo ? `${l.titulo}: ` : ''}${l.url}`).join('\n')}\n\n`;
+}

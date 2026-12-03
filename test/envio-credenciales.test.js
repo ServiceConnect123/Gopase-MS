@@ -45,3 +45,13 @@ test('link informativo: opcional, agrega https y rechaza lo inválido', () => {
   assert.strictEqual(R.linkInformativo('no es link').ok, false);
   assert.strictEqual(R.linkInformativo('javascript:alert(1)').ok, false);
 });
+
+test('varios links: con título opcional, ignora vacíos, máximo 5', () => {
+  const r = R.linksInformativos([{ titulo: 'Video', url: 'youtu.be/x' }, { url: '' }, 'gopase.co/guia']);
+  assert.ok(r.ok);
+  assert.deepStrictEqual(r.links, [{ titulo: 'Video', url: 'https://youtu.be/x' }, { titulo: '', url: 'https://gopase.co/guia' }]);
+  assert.strictEqual(R.linksInformativos([{ url: 'a.co' }, { url: 'mal link' }]).message, 'El link 2 no es válido.');
+  assert.strictEqual(R.linksInformativos(Array.from({ length: 6 }, () => 'a.co')).ok, false);
+  assert.ok(R.textoLinks(r.links).includes('• Video: https://youtu.be/x'));
+  assert.strictEqual(R.textoLinks([]), '');
+});

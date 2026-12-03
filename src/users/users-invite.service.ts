@@ -28,7 +28,7 @@ import {
 } from './registro-solicitudes.rules';
 import { LoginCon, loginConPorDefecto, normLoginCon, textoAcceso, validarLoginCon } from './login-acceso.rules';
 import { frontendUrl } from '../common/app-env';
-import { AlcanceEnvio, destinatariosEnvio, envioEnCurso, linkInformativo } from './envio-credenciales.rules';
+import { AlcanceEnvio, destinatariosEnvio, envioEnCurso, linksInformativos, textoLinks } from './envio-credenciales.rules';
 import type { CanalWsp } from '../whatsapp/remitente.rules';
 
 const MIRROR_USERS = 'mirror/usuarios';
@@ -470,7 +470,7 @@ export class UsersInviteService {
   async sendCredentials(
     username: string,
     conjunto: string,
-    opts: { canal?: CanalWsp; link?: string } = {},
+    opts: { canal?: CanalWsp; links?: Array<{ titulo: string; url: string }> } = {},
   ): Promise<{
     success: boolean;
     message?: string;
@@ -505,7 +505,7 @@ export class UsersInviteService {
       `👤 *${acceso.etiqueta}:* ${acceso.valor}\n` +
       `🔑 *Contraseña temporal:* ${password}\n\n` +
       `Ingresa aquí: ${appUrl}\n\n` +
-      (opts.link ? `ℹ️ *Más información:* ${opts.link}\n\n` : '') +
+      textoLinks(opts.links || []) +
       `_Al entrar por primera vez se te pedirá crear una contraseña nueva._`;
 
     const ok = await this.whatsapp.sendMessage(phone, mensaje, conjunto, opts.canal || 'gopase');
@@ -557,11 +557,11 @@ export class UsersInviteService {
    * entre mensajes para no saturar WhatsApp). Si fallan 3 seguidos, se detiene:
    * lo más probable es que WhatsApp se haya desconectado.
    */
-  async iniciarEnvioMasivo(conjunto: string, alcance: AlcanceEnvio, actor: string, linkRaw?: string) {
+  async iniciarEnvioMasivo(conjunto: string, alcance: AlcanceEnvio, actor: string, linksRaw?: unknown) {
     if (!this.firebase.isEnabled()) return { success: false, message: 'Servicio no disponible.' };
-    const l = linkInformativo(linkRaw);
+    const l = linksInformativos(linksRaw);
     if (!l.ok) return { success: false, message: l.message };
-    const link = l.link;
+    const links = l.links;
     if (!this.whatsapp.isReady(null)) {
       return { success: false, message: 'El WhatsApp global de GoPase no está conectado. Pídele al superadministrador que lo vincule.' };
     }
@@ -575,7 +575,7 @@ export class UsersInviteService {
     const estado = {
       estado: 'enviando', alcance, actor, inicio: new Date().toISOString(),
       total: destinatarios.length, enviados: 0, fallidos: 0, sinTelefono: sinTelefono.length, fallidosLista: [] as string[],
-      link, canal: 'gopase',
+      links, canal: 'gopase',
       _fbWrite: true,
     };
     await ref.set(estado);
@@ -593,7 +593,7 @@ export class UsersInviteService {
       const fallidosLista: string[] = [];
       for (const d of destinatarios) {
         let ok = false;
-        try { ok = (await this.sendCredentials(d.usuario, conjunto, { canal: 'soloGopase', link })).success; } catch { ok = false; }
+        try { ok = (await this.sendCredentials(d.usuario, conjunto, { canal: 'soloGopase', links })).success; } catch { ok = false; }
         if (ok) { enviados++; seguidos = 0; } else { fallidos++; seguidos++; fallidosLista.push(d.usuario); }
         await ref.update({ enviados, fallidos, fallidosLista: fallidosLista.slice(0, 100), _fbWrite: true }).catch(() => undefined);
         if (seguidos >= 3) {
