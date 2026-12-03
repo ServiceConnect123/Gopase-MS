@@ -3,6 +3,7 @@ import { runFinanceChat, type ChatTurn, type OwnerRow } from './finance-chat.ai'
 import { claveCache, generarConIA, guardarCache, hoyColombia, leerCache, parsearJsonIA, reducirImagen } from '../ai/gemini';
 import { hoyISO, pagaCuota } from '../tenants/tenant-rules';
 import { armarRecordatorio, MesMora, mesesEnMora, PlantillasMora, variablesRecordatorio } from './recordatorio-mora.rules';
+import { inicioPorPagos, mesesConfirmadosAdmin } from './inicio-cobro.rules';
 import { pagosDelConjunto } from './pagos-conjunto.rules';
 import { Injectable, Logger } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
@@ -199,6 +200,21 @@ export class PaymentsService {
   }
 
   /**
+   * Desde qué mes se le cobra administración al usuario:
+   *  1. Su fecha de ingreso, si la tiene (manda siempre).
+   *  2. Si no, el mes en que empezó a pagar, cuando lleva al menos 2 meses
+   *     seguidos confirmados y antes no tiene pagos (ver inicio-cobro.rules.ts).
+   *  3. Si no, null: se mantiene la regla anterior.
+   * `pagosAll` deben ser los pagos de TODOS los años (no filtrados por año).
+   */
+  private inicioCobro(u: Usuario | undefined | null, pagosAll?: Pago[]): { year: number; monthIndex: number } | null {
+    const ingreso = this.parseFechaIngreso(u?.fechaIngreso);
+    if (ingreso || !u || !pagosAll) return ingreso;
+    const idx = inicioPorPagos(mesesConfirmadosAdmin(this.pagosDeUsuario(pagosAll, u.usuario) as any[]));
+    return idx === null ? null : { year: Math.floor(idx / 12), monthIndex: idx % 12 };
+  }
+
+  /**
    * Lee una colección "mirror/x" y la devuelve como array de valores.
    *
    * Se sirve desde la caché en vivo de FirebaseService (listener RTDB): no
@@ -277,12 +293,12 @@ export class PaymentsService {
    * es solo por año y NO es la regla oficial: el estado "al día" sale de
    * estadoAlDiaHoy (la misma regla de Home y del reporte).
    */
-  private overallStatus(pagos: Pago[], u: Usuario, year: number) {
+  private overallStatus(pagos: Pago[], u: Usuario, year: number, pagosAll?: Pago[]) {
     const todayMonthIndex = new Date().getMonth();
     const isCurrentYear = year === new Date().getFullYear();
     const maxMonth = isCurrentYear ? todayMonthIndex : 11;
 
-    const ingreso = this.parseFechaIngreso(u.fechaIngreso);
+    const ingreso = this.inicioCobro(u, pagosAll);
     const ingresoYear = ingreso?.year ?? 0;
     const ingresoMonthIndex = ingreso?.monthIndex ?? 0;
 
@@ -312,11 +328,11 @@ export class PaymentsService {
    * Misma regla que getUserMonths, pero en una sola pasada por los pagos del
    * usuario (la lista admin lo calcula para todos los propietarios).
    */
-  private monthCodes(pagos: Pago[], u: Usuario, year: number): { months: string; pendingCount: number; paidTotal: number } {
+  private monthCodes(pagos: Pago[], u: Usuario, year: number, pagosAll?: Pago[]): { months: string; pendingCount: number; paidTotal: number } {
     const now = new Date();
     const isCurrentYear = year === now.getFullYear();
     const todayMonthIndex = now.getMonth();
-    const ingreso = this.parseFechaIngreso(u.fechaIngreso);
+    const ingreso = this.inicioCobro(u, pagosAll);
     const ingresoYear = ingreso?.year ?? 0;
     const ingresoMonthIndex = ingreso?.monthIndex ?? -1;
 
@@ -378,9 +394,9 @@ export class PaymentsService {
     // solo cambia la grilla de meses y los conteos.
     const alDiaHoy = await this.estadoAlDiaHoy(pagosAll, users, isSuperAdmin ? '' : conjunto);
     const list: AdminListItem[] = users.map((u) => {
-      const { paidCount, totalApplicable } = this.overallStatus(pagos, u, year);
+      const { paidCount, totalApplicable } = this.overallStatus(pagos, u, year, pagosAll);
       const isAlDia = alDiaHoy.get(u.usuario)?.alDia ?? false;
-      const { months, pendingCount, paidTotal } = this.monthCodes(pagos, u, year);
+      const { months, pendingCount, paidTotal } = this.monthCodes(pagos, u, year, pagosAll);
       return {
         alertaComprobantes: alertas.get(String(u.usuario).toLowerCase()) || 0,
         username: u.usuario,
@@ -408,7 +424,7 @@ export class PaymentsService {
     ]);
     const pagos = this.filterPagosByYear(pagosAll, year);
     const u = usuarios.find((x) => x.usuario === username);
-    const ingreso = this.parseFechaIngreso(u?.fechaIngreso);
+    const ingreso = this.inicioCobro(u, pagosAll);
     const ingresoYear = ingreso?.year ?? 0;
     const ingresoMonthIndex = ingreso?.monthIndex ?? -1;
     const todayMonthIndex = new Date().getMonth();
@@ -579,7 +595,7 @@ export class PaymentsService {
 
     // Estado de un mes para un usuario: 'Pagado' | 'Pendiente' | 'N/A'.
     const estadoMes = (u: Usuario, mes: { idx: number; anio: number }): string => {
-      const ingreso = this.parseFechaIngreso(u.fechaIngreso);
+      const ingreso = this.inicioCobro(u, pagosAll);
       if (ingreso) {
         const antesDeIngreso =
           mes.anio < ingreso.year || (mes.anio === ingreso.year && mes.idx < ingreso.monthIndex);
@@ -767,8 +783,8 @@ export class PaymentsService {
     for (const u of users) {
       const phone = String(u.phone ?? '');
       if (opts.onlyWithPhone !== false && phone.replace(/\D/g, '').length < 10) continue;
-      const codigos: Record<number, string> = { [anio]: this.monthCodes(pagosAnio, u, anio).months };
-      if (this.pagosDeUsuario(pagosPrevio, u.usuario).length) codigos[anio - 1] = this.monthCodes(pagosPrevio, u, anio - 1).months;
+      const codigos: Record<number, string> = { [anio]: this.monthCodes(pagosAnio, u, anio, pagosAll).months };
+      if (this.pagosDeUsuario(pagosPrevio, u.usuario).length) codigos[anio - 1] = this.monthCodes(pagosPrevio, u, anio - 1, pagosAll).months;
       const meses = mesesEnMora(codigos, hoy);
       if (!meses.length) continue;
       const cuota = conj ? Number(tarifaDeUsuario(conj, u).valor) || 0 : 0;
@@ -1266,10 +1282,16 @@ export class PaymentsService {
     const hoy = new Date();
     const curY = hoy.getFullYear();
     const curIdx = this.idxDe(curY, hoy.getMonth());
-    const usuarios = await this.readCollection<Usuario>('usuarios');
+    const [usuarios, pagosAll] = await Promise.all([
+      this.readCollection<Usuario>('usuarios'),
+      this.readCollection<Pago>('pagos'),
+    ]);
     const u = usuarios.find((x) => x.usuario === usuario);
-    const ingreso = this.parseFechaIngreso(u?.fechaIngreso);
-    // Inicio: mes de ingreso (si lo hay), sin ir más de 3 años atrás.
+    // El inicio es de la cuota de administración: en un recaudo extra solo
+    // cuenta la fecha de ingreso (pagar administración no fija su inicio).
+    const esAdmin = !String(fondo || '').trim() || String(fondo).trim().toLowerCase() === DEFAULT_FUND_NAME.toLowerCase();
+    const ingreso = this.inicioCobro(u, esAdmin ? pagosAll : undefined);
+    // Inicio: mes de ingreso (o el inferido de sus pagos), sin ir más de 3 años atrás.
     let inicio = ingreso ? this.idxDe(ingreso.year, ingreso.monthIndex) : this.idxDe(curY, 0);
     inicio = Math.max(inicio, this.idxDe(curY - 3, 0));
     const fin = this.idxDe(curY + 1, 11);
