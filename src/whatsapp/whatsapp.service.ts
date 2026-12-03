@@ -740,9 +740,9 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
         // Mensajes temporales: se responde con la misma duración del chat.
         if (!msg.key?.fromMe && msg.message && msg.key?.remoteJid) {
           const exp = expiracionDe(msg.message);
-          this.temporales.anotar(String(msg.key.remoteJid), exp);
+          this.temporales.anotar(session.key, String(msg.key.remoteJid), exp);
           const pn = String((msg.key as any)?.senderPn || '');
-          if (pn) this.temporales.anotar(pn, exp);
+          if (pn) this.temporales.anotar(session.key, pn, exp);
         }
         // Número GLOBAL de GoPase: chats privados -> agente de atención.
         if (session.key === WhatsappService.DEFAULT_KEY && !msg.key?.fromMe && !this.esChatPrivado(msg.key?.remoteJid)) {
@@ -1363,7 +1363,7 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     const session = this.sesionPropia(conjunto);
     if (!session || !jid || !String(texto || '').trim()) return false;
     try {
-      const exp = this.temporales.de(jid);
+      const exp = this.temporales.de(session.key, jid);
       const sent = await session.sock!.sendMessage(jid, { text: texto }, exp ? { ephemeralExpiration: exp } : undefined);
       if (sent?.key?.id && sent.message) this.store.remember(session.key, sent.key.id, sent.message);
       return true;
@@ -1617,7 +1617,7 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
       return { ok: false, reason: 'sin_whatsapp' };
     }
     try {
-      const exp = this.temporales.de(verificado, jid);
+      const exp = this.temporales.de(session.key, verificado, jid);
       const sent = await session.sock!.sendMessage(verificado, content as any, exp ? { ephemeralExpiration: exp } : undefined);
       const messageId = sent?.key?.id || undefined;
       // Se guarda el mensaje YA (no depende de messages.upsert) para poder
