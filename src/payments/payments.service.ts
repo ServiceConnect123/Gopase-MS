@@ -5,6 +5,8 @@ import { hoyISO, pagaCuota } from '../tenants/tenant-rules';
 import { armarRecordatorio, MesMora, mesesEnMora, PlantillasMora, variablesRecordatorio } from './recordatorio-mora.rules';
 import { inicioPorPagos, mesesConfirmadosAdmin } from './inicio-cobro.rules';
 import { pagosDelConjunto } from './pagos-conjunto.rules';
+import { cuotasDeUnidad, fondoAbierto, LineaExtra, resumenObligatorio, resumenVoluntario, validarLineaExtra } from './cobros-extra.rules';
+import { aplicaAUnidad } from '../funds/funds.rules';
 import {
   CAJA_GENERAL,
   cajaDeFondo,
@@ -1764,6 +1766,170 @@ export class PaymentsService {
       await this.aplicarPagoACuota(vinculo.acuerdoId, vinculo.cuota, confirmado ? 'pagado' : 'en_revision', ids[0], hoy)
         .catch((e) => this.logger.warn(`No se pudo vincular el pago ${ids[0]} a la cuota: ${e?.message}`));
     }
+    return { success: true, ids, pagos };
+  }
+
+  // ==================== Cobros extra (cuotas y aportes) ====================
+
+  /**
+   * Cobros extra de una unidad: los obligatorios con el estado de cada cuota y
+   * los voluntarios abiertos con el avance del conjunto. Solo los visibles para
+   * el propietario (el personal los ve todos con `incluirOcultos`).
+   */
+  async getCobrosExtra(usuario: string, opts: { incluirOcultos?: boolean } = {}) {
+    const [pagosAll, usuarios] = await Promise.all([
+      this.readCollection<Pago>('pagos'),
+      this.readCollection<Usuario>('usuarios'),
+    ]);
+    const u: any = usuarios.find((x) => String(x.usuario).toLowerCase() === String(usuario).toLowerCase());
+    const conjunto = String(u?.conjunto || '');
+    const hoy = hoyISO();
+    const anio = Number(hoy.slice(0, 4));
+    let fondos: any[] = [];
+    try { fondos = await this.funds.list(conjunto); } catch { fondos = []; }
+    const pagosUnidad = this.pagosDeUsuario(pagosAll, usuario);
+    const pagosConjunto = conjunto ? pagosAll.filter(pagosDelConjunto(usuarios, conjunto)) : [];
+    // Gastos por fondo (para «último uso» de los voluntarios).
+    let gastos: any[] = [];
+    try {
+      gastos = (await this.reports.list({ conjunto })).filter((r: any) => (r.tipo || r.dato_7) === 'Gasto');
+    } catch { gastos = []; }
+    const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
+
+    const obligatorios: any[] = [];
+    const voluntarios: any[] = [];
+    for (const f of fondos) {
+      if (f.esDefault) continue;
+      if (!opts.incluirOcultos && f.visibleParaPropietario === false) continue;
+      if (!aplicaAUnidad(f, usuario, u?.tarifaId)) continue;
+      const base = { id: f.id, fondo: f.nombre, modalidad: f.modalidad || 'libre', descripcion: f.descripcion || '', abierto: fondoAbierto(f, hoy), cajaPropia: !!f.cajaPropia };
+      if (f.modalidad === 'obligatorio') {
+        const cuotas = cuotasDeUnidad(f, pagosUnidad, hoy);
+        if (!cuotas.length) continue;
+        const r = resumenObligatorio(cuotas);
+        // Un cobro cerrado y ya pagado no se muestra.
+        if (!base.abierto && r.pagadas === r.total) continue;
+        obligatorios.push({ ...base, valorTotal: Number(f.valorTotal) || 0, cuotas, ...r });
+      } else {
+        // Voluntario, o un fondo antiguo sin modalidad: aporte libre.
+        if (!base.abierto) continue;
+        const v = resumenVoluntario(f, pagosConjunto, usuario, anio);
+        const ultimo = gastos
+          .filter((g) => norm(g.fondo ?? g.dato_10) === norm(f.nombre))
+          .sort((a, b) => String(b.fecha ?? b.dato_3).localeCompare(String(a.fecha ?? a.dato_3)))[0];
+        voluntarios.push({
+          ...base,
+          montoSugerido: Number(f.montoSugerido) || 0,
+          fechaCierre: f.fechaCierre || '',
+          ...v,
+          ultimoUso: ultimo
+            ? { descripcion: String(ultimo.descripcion ?? ultimo.titulo ?? ''), monto: parseFloat(String(ultimo.ubicacion ?? ultimo.dato_8 ?? 0)) || 0, fecha: String(ultimo.fecha ?? ultimo.dato_3 ?? '') }
+            : null,
+        });
+      }
+    }
+    return { usuario, conjunto, hoy, obligatorios, voluntarios };
+  }
+
+  /**
+   * Un solo pago del propietario con varias líneas: meses de administración
+   * (opcionales) + cuotas de cobros obligatorios + aportes voluntarios. Se crea
+   * un registro por línea con la MISMA referencia (un solo comprobante), así
+   * cada línea entra a su caja y se confirma o rechaza por separado.
+   */
+  async crearPagoCompuesto(input: {
+    usuario: string;
+    estado: string;
+    referencia: string;
+    conjunto?: string;
+    conjuntoId?: string;
+    pagadoPor?: { usuario: string; nombre: string; rol: string } | null;
+    esPersonal: boolean;
+    admin?: { periodos: Array<{ mes: string; anio: number }>; montoPerMonth: string | number } | null;
+    extras: LineaExtra[];
+  }): Promise<{ success: boolean; ids: string[]; pagos: Pago[]; message?: string }> {
+    const extras = Array.isArray(input.extras) ? input.extras : [];
+    const tieneAdmin = !!input.admin?.periodos?.length;
+    if (!tieneAdmin && !extras.length) return { success: false, ids: [], pagos: [], message: 'Elige al menos un mes o un cobro.' };
+
+    // 1) Valida TODAS las líneas extra antes de escribir nada.
+    const [pagosAll, usuarios] = await Promise.all([
+      this.readCollection<Pago>('pagos'),
+      this.readCollection<Usuario>('usuarios'),
+    ]);
+    const u: any = usuarios.find((x) => String(x.usuario).toLowerCase() === String(input.usuario).toLowerCase());
+    const conjunto = String(input.conjunto || u?.conjunto || '');
+    let fondos: any[] = [];
+    try { fondos = await this.funds.list(conjunto); } catch { fondos = []; }
+    const hoy = hoyISO();
+    const pagosUnidad = this.pagosDeUsuario(pagosAll, input.usuario);
+    const vistos = new Set<string>();
+    const lineas: Array<{ fondo: string; concepto: string; valor: number; cobro: string; cuotaN?: number }> = [];
+    for (const l of extras) {
+      const f = fondos.find((x) => String(x.nombre).trim().toLowerCase() === String(l?.fondo || '').trim().toLowerCase());
+      const v = validarLineaExtra(l, f, {
+        usuario: input.usuario,
+        tarifaId: u?.tarifaId,
+        pagosUnidad,
+        hoy,
+        esPersonal: input.esPersonal,
+        aplica: (fx) => aplicaAUnidad(fx, input.usuario, u?.tarifaId),
+      });
+      if (!v.ok) return { success: false, ids: [], pagos: [], message: v.message };
+      const clave = `${f.nombre}|${v.cuotaN ?? 'aporte'}`;
+      if (vistos.has(clave)) continue;
+      vistos.add(clave);
+      lineas.push({ fondo: f.nombre, concepto: v.concepto, valor: v.valor, cobro: v.cobro, cuotaN: v.cuotaN });
+    }
+
+    // 2) Administración (valida y crea sus meses como siempre).
+    const ids: string[] = [];
+    const pagos: Pago[] = [];
+    if (tieneAdmin) {
+      const r = await this.createPayments({
+        usuario: input.usuario,
+        montoPerMonth: input.admin!.montoPerMonth,
+        periodos: input.admin!.periodos,
+        year: input.admin!.periodos[0].anio,
+        estado: input.estado,
+        referencia: input.referencia,
+        conjunto: input.conjunto,
+        conjuntoId: input.conjuntoId,
+        tipoRecaudo: DEFAULT_FUND_NAME,
+        pagadoPor: input.pagadoPor,
+      });
+      if (!r.success) return r;
+      ids.push(...r.ids);
+      pagos.push(...r.pagos);
+    }
+
+    // 3) Una línea por cuota o aporte, con la misma referencia.
+    const updates: Record<string, any> = {};
+    for (const l of lineas) {
+      const id = Date.now().toString() + Math.random().toString().slice(2, 6);
+      const pago: any = {
+        id,
+        usuario: input.usuario,
+        usuarioId: input.usuario,
+        concepto: l.concepto,
+        valor: String(l.valor),
+        fecha: hoy,
+        estado: input.estado,
+        referencia: input.referencia,
+        conjunto: input.conjunto || conjunto,
+        conjuntoId: input.conjuntoId || '',
+        tipoRecaudo: l.fondo,
+        cobro: l.cobro,
+        createdAt: new Date().toISOString(),
+        _fbWrite: true,
+      };
+      if (l.cuotaN) pago.cuotaN = l.cuotaN;
+      if (input.pagadoPor?.usuario) pago.pagadoPor = input.pagadoPor;
+      updates[`mirror/pagos/${this.safeKey(id)}`] = pago;
+      ids.push(id);
+      pagos.push(pago);
+    }
+    if (Object.keys(updates).length) await this.firebase.db().ref().update(updates);
     return { success: true, ids, pagos };
   }
 

@@ -517,6 +517,36 @@ export class PaymentsController {
     });
   }
 
+  @ApiOperation({ summary: 'Pago con varias líneas: meses de administración + cuotas de cobros extra + aportes (un solo comprobante)' })
+  @Post('compuesto')
+  async createCompuesto(@Req() req: any, @Body() body: any) {
+    const pagadoPor = await this.pagadoPorDe(req, body?.usuario, body?.pagadoPor);
+    await assertPuedeVerCuenta(req, this.firebase, body?.usuario);
+    const personal = !req?.user || esSuperAdmin(req) || esPersonal(req.user.rol);
+    return this.payments.crearPagoCompuesto({
+      usuario: String(body?.usuario || ''),
+      estado: personal ? String(body?.estado || 'Pendiente') : 'Pendiente',
+      referencia: String(body?.referencia || ''),
+      conjunto: body?.conjunto,
+      conjuntoId: body?.conjuntoId,
+      pagadoPor,
+      esPersonal: personal,
+      admin: body?.admin && Array.isArray(body.admin.periodos) && body.admin.periodos.length ? body.admin : null,
+      extras: Array.isArray(body?.extras) ? body.extras : [],
+    });
+  }
+
+  @ApiOperation({ summary: 'Cobros extra de una unidad: cuotas de los obligatorios y aportes voluntarios abiertos' })
+  @Get('cobros-extra')
+  async cobrosExtra(@Req() req: any, @Query('usuario') usuario?: string) {
+    const u = String(usuario || '').trim();
+    if (!u) throw new BadRequestException('Falta el usuario.');
+    await assertPuedeVerCuenta(req, this.firebase, u);
+    const personal = !req?.user || esSuperAdmin(req) || esPersonal(req.user.rol);
+    const data = await this.payments.getCobrosExtra(u, { incluirOcultos: personal });
+    return { success: true, data };
+  }
+
   @ApiOperation({ summary: 'Editar un pago existente' })
   @ApiBody({
     schema: {
