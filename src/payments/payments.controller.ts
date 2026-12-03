@@ -547,6 +547,14 @@ export class PaymentsController {
     return { success: true, data };
   }
 
+  @ApiOperation({ summary: 'Admin: resumen por tipo de recaudo (avance, matriz por cuotas, deudores de cobros extra)' })
+  @Get('recaudos-resumen')
+  async recaudosResumen(@Req() req: any, @Query('conjunto') conjunto?: string, @Query('superAdmin') superAdmin?: string) {
+    const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, { soloPersonal: true });
+    const data = await this.payments.getRecaudosResumen(alcance.conjunto, alcance.isSuperAdmin);
+    return { success: true, data };
+  }
+
   @ApiOperation({ summary: 'Editar un pago existente' })
   @ApiBody({
     schema: {

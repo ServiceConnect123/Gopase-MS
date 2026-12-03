@@ -139,3 +139,45 @@ export function validarLineaExtra(
   }
   return { ok: false, message: `«${fondo.nombre}» no se puede pagar así.` };
 }
+
+// ─── Vista del administrador (Inicio y Pagos) ────────────────────────────────
+
+export interface UnidadRef { usuario: string; nombre: string; unidad: string; telefono: string; tarifaId?: string }
+
+/** Cuota «actual» de un plan: la primera que no ha vencido o, si ya vencieron todas, la última. */
+export function cuotaActual(plan: Array<{ n: number; vence: string; valor: number }>, hoy: string) {
+  if (!plan.length) return null;
+  return plan.find((c) => String(c.vence) >= hoy) || plan[plan.length - 1];
+}
+
+/**
+ * Resumen de un cobro obligatorio en el conjunto: matriz unidad × cuota,
+ * cuántas unidades pagaron la cuota actual, recaudado y esperado, y deudores
+ * (unidades con cuotas vencidas).
+ */
+export function resumenObligatorioConjunto(fondo: any, unidades: UnidadRef[], pagosPorUsuario: (u: string) => any[], hoy: string) {
+  const plan: any[] = Array.isArray(fondo?.cuotas) ? fondo.cuotas : [];
+  const actual = cuotaActual(plan, hoy);
+  const filas = unidades.map((u) => {
+    const cuotas = cuotasDeUnidad(fondo, pagosPorUsuario(u.usuario), hoy);
+    const r = resumenObligatorio(cuotas);
+    const pagado = cuotas.filter((c) => c.estado === 'pagada').reduce((s, c) => s + c.valor, 0);
+    return { ...u, cuotas: cuotas.map((c) => ({ n: c.n, estado: c.estado, valor: c.valor })), pagado, vencidas: r.vencidas, deudaVencida: r.deudaVencida, faltante: r.faltante };
+  });
+  const pagaronActual = actual ? filas.filter((f) => f.cuotas.find((c) => c.n === actual.n)?.estado === 'pagada').length : 0;
+  const recaudado = filas.reduce((s, f) => s + f.pagado, 0);
+  const esperado = plan.reduce((s, c) => s + (Number(c.valor) || 0), 0) * unidades.length;
+  // Por recordar: deben una cuota vencida o la actual (sin pago ni revisión).
+  const porRecordar = filas.filter((f) => f.cuotas.some((c) => c.estado === 'vencida' || (actual && c.n === actual.n && c.estado === 'pendiente')));
+  return {
+    cuotaActual: actual ? { n: Number(actual.n), vence: String(actual.vence), valor: Number(actual.valor) || 0 } : null,
+    totalCuotas: plan.length,
+    unidades: unidades.length,
+    pagaronActual,
+    recaudado,
+    esperado,
+    porRecordar: porRecordar.map((f) => f.usuario),
+    deudores: filas.filter((f) => f.vencidas > 0),
+    filas,
+  };
+}

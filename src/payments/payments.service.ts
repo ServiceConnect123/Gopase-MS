@@ -5,7 +5,7 @@ import { hoyISO, pagaCuota } from '../tenants/tenant-rules';
 import { armarRecordatorio, MesMora, mesesEnMora, PlantillasMora, variablesRecordatorio } from './recordatorio-mora.rules';
 import { inicioPorPagos, mesesConfirmadosAdmin } from './inicio-cobro.rules';
 import { pagosDelConjunto } from './pagos-conjunto.rules';
-import { cuotasDeUnidad, fondoAbierto, LineaExtra, resumenObligatorio, resumenVoluntario, validarLineaExtra } from './cobros-extra.rules';
+import { cuotasDeUnidad, fondoAbierto, fondoDePago as fondoDelPago, LineaExtra, resumenObligatorio, resumenObligatorioConjunto, resumenVoluntario, UnidadRef, validarLineaExtra } from './cobros-extra.rules';
 import { aplicaAUnidad } from '../funds/funds.rules';
 import {
   CAJA_GENERAL,
@@ -1828,7 +1828,98 @@ export class PaymentsService {
         });
       }
     }
-    return { usuario, conjunto, hoy, obligatorios, voluntarios };
+    // Mis aportes: lo que esta unidad ha pagado (confirmado) a cada tipo de
+    // recaudo distinto a la administración, en el año y en total. Los fondos
+    // ocultos no se muestran al propietario.
+    const visibles = new Map<string, any>(fondos.filter((f) => !f.esDefault).map((f) => [norm(f.nombre), f]));
+    const porFondo = new Map<string, { fondo: string; anio: number; total: number; pagos: number; ultimaFecha: string }>();
+    for (const p of pagosUnidad) {
+      const est = norm(p.estado);
+      if (est !== 'confirmado' && est !== 'parcial') continue;
+      const nombre = fondoDelPago(p);
+      const f = visibles.get(norm(nombre));
+      if (!f) continue; // Administración o fondo que ya no existe
+      if (!opts.incluirOcultos && f.visibleParaPropietario === false) continue;
+      const v = parseFloat(String(p.valor)) || 0;
+      const fecha = String(p.fecha || (p as any).createdAt || '').slice(0, 10);
+      const prev = porFondo.get(f.nombre) || { fondo: f.nombre, anio: 0, total: 0, pagos: 0, ultimaFecha: '' };
+      prev.total += v;
+      prev.pagos += 1;
+      if (fecha.startsWith(String(anio))) prev.anio += v;
+      if (fecha > prev.ultimaFecha) prev.ultimaFecha = fecha;
+      porFondo.set(f.nombre, prev);
+    }
+    const misAportes = Array.from(porFondo.values()).sort((a, b) => b.total - a.total);
+
+    return { usuario, conjunto, hoy, obligatorios, voluntarios, misAportes };
+  }
+
+  /**
+   * Inicio y Pagos del administrador: un resumen por tipo de recaudo activo
+   * (avance, unidades que pagaron, recaudado) y, para los obligatorios, la
+   * matriz unidad × cuota y los deudores de cuotas vencidas.
+   */
+  async getRecaudosResumen(conjunto: string, isSuperAdmin = false) {
+    const [pagosAll, usuarios] = await Promise.all([
+      this.readCollection<Pago>('pagos'),
+      this.readCollection<Usuario>('usuarios'),
+    ]);
+    const hoy = hoyISO();
+    const mes = hoy.slice(0, 7);
+    let fondos: any[] = [];
+    try { fondos = await this.funds.list(conjunto); } catch { fondos = []; }
+    const pagosConjunto = !isSuperAdmin && conjunto ? pagosAll.filter(pagosDelConjunto(usuarios, conjunto)) : pagosAll;
+    const props: any[] = usuarios.filter((u: any) => String(u.rol || '').toLowerCase() === 'propietario' && (!conjunto || u.conjunto === conjunto));
+    const ref = (u: any): UnidadRef => ({
+      usuario: String(u.usuario), nombre: String(u.nombre || u.usuario), unidad: String(u.parcela || ''), telefono: String(u.phone || ''), tarifaId: u.tarifaId,
+    });
+    const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
+    const confirmado = (p: any) => ['confirmado', 'parcial'].includes(norm(p.estado));
+
+    const out: any[] = [];
+    for (const f of fondos) {
+      if (f.esDefault) continue;
+      const base = {
+        id: f.id, fondo: f.nombre, modalidad: f.modalidad || 'libre', estado: f.estado || 'activo',
+        visible: f.visibleParaPropietario !== false, cajaPropia: !!f.cajaPropia, usoRestringido: !!f.usoRestringido,
+        descripcion: f.descripcion || '', meta: Number(f.metaMensual) || 0,
+      };
+      const delFondo = pagosConjunto.filter((p) => norm(fondoDelPago(p)) === norm(f.nombre));
+      if (f.modalidad === 'obligatorio') {
+        const unidades = props.filter((u) => aplicaAUnidad(f, u.usuario, u.tarifaId)).map(ref);
+        const r = resumenObligatorioConjunto(f, unidades, (usr) => this.pagosDeUsuario(pagosConjunto, usr), hoy);
+        out.push({ ...base, ...r, abierto: fondoAbierto(f, hoy) });
+      } else {
+        const confirmados = delFondo.filter(confirmado);
+        const recaudado = confirmados.reduce((s, p) => s + (parseFloat(String(p.valor)) || 0), 0);
+        const delMes = confirmados.filter((p) => String(p.fecha || '').startsWith(mes));
+        out.push({
+          ...base,
+          abierto: fondoAbierto(f, hoy),
+          recaudado,
+          pct: base.meta > 0 ? Math.min(100, Math.round((recaudado / base.meta) * 100)) : null,
+          aportesMes: delMes.length,
+          recaudadoMes: delMes.reduce((s, p) => s + (parseFloat(String(p.valor)) || 0), 0),
+          aportantes: new Set(confirmados.map((p) => norm(p.usuario))).size,
+        });
+      }
+    }
+    // Deudores de cobros extra: una fila por unidad con todas sus cuotas vencidas.
+    const deudores = new Map<string, any>();
+    for (const f of out.filter((x) => x.modalidad === 'obligatorio')) {
+      for (const d of f.deudores || []) {
+        const prev = deudores.get(d.usuario) || { usuario: d.usuario, nombre: d.nombre, unidad: d.unidad, telefono: d.telefono, detalle: [] as string[], monto: 0 };
+        const vencidas = d.cuotas.filter((c: any) => c.estado === 'vencida').map((c: any) => c.n);
+        prev.detalle.push(`${f.fondo} · ${vencidas.length === 1 ? `cuota ${vencidas[0]}` : `cuotas ${vencidas.join(', ')}`}`);
+        prev.monto += d.deudaVencida;
+        deudores.set(d.usuario, prev);
+      }
+    }
+    return {
+      hoy,
+      fondos: out,
+      deudoresExtra: Array.from(deudores.values()).map((d) => ({ ...d, detalle: d.detalle.join(' · ') })).sort((a, b) => b.monto - a.monto),
+    };
   }
 
   /**

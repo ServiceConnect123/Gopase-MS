@@ -81,3 +81,24 @@ test('resumen voluntario: recaudo del conjunto, meta y aportes propios del año'
   assert.strictEqual(r.pct, 72);
   assert.strictEqual(r.misAportesAnio, 300);
 });
+
+test('vista admin: cuota actual, unidades que pagaron, recaudado, deudores y por recordar', () => {
+  const unidades = [
+    { usuario: 'ana', nombre: 'Ana', unidad: '101', telefono: '1' },
+    { usuario: 'luis', nombre: 'Luis', unidad: '102', telefono: '2' },
+    { usuario: 'eva', nombre: 'Eva', unidad: '103', telefono: '3' },
+  ];
+  const pagos = {
+    ana: [pago(1, 'Confirmado'), pago(2, 'Confirmado')],
+    luis: [pago(1, 'Confirmado'), pago(2, 'Pendiente')],
+    eva: [],
+  };
+  const r = R.resumenObligatorioConjunto(fachada, unidades, (u) => pagos[u], '2026-12-10');
+  assert.strictEqual(r.cuotaActual.n, 2);
+  assert.strictEqual(r.pagaronActual, 1);
+  assert.strictEqual(r.recaudado, 80000 * 3);
+  assert.strictEqual(r.esperado, 240000 * 3);
+  assert.deepStrictEqual(r.deudores.map((d) => d.usuario), ['eva']);
+  assert.deepStrictEqual(r.porRecordar, ['eva']);
+  assert.strictEqual(R.cuotaActual(fachada.cuotas, '2027-05-01').n, 3);
+});
