@@ -131,11 +131,39 @@ export class HomeService {
           this.reportesCache = { at: Date.now(), rows };
           return rows;
         })
+        .catch((e) => {
+          // No reintentar enseguida: Sheets caído no debe repetirse en cada carga.
+          this.reportesFalloEn = Date.now();
+          throw e;
+        })
         .finally(() => {
           this.reportesInFlight = null;
         });
     }
     return this.reportesInFlight;
+  }
+
+  private reportesFalloEn = 0;
+
+  /**
+   * 'reportes' SIN bloquear el dashboard. Leer la hoja completa en Apps Script
+   * tarda más de 8 s casi siempre, y antes cada carga de Inicio esperaba ese
+   * tope (dos cargas seguidas = ~16 s). Ahora:
+   *  - Si hay una copia (aunque tenga más de 60 s) se usa al instante y, si está
+   *    vencida, se refresca en segundo plano.
+   *  - Sin copia (recién arrancado) se espera como máximo `maxMsSinCopia`.
+   * El vigilante en turno cambia pocas veces al día: una copia de minutos sirve.
+   */
+  private readReportesSinBloquear(maxMsSinCopia = 1500): Promise<any[]> {
+    const hit = this.reportesCache;
+    const vencida = !hit || Date.now() - hit.at >= HomeService.REPORTES_TTL_MS;
+    const puedeReintentar = Date.now() - this.reportesFalloEn >= HomeService.REPORTES_TTL_MS;
+    if (vencida && !this.reportesInFlight && puedeReintentar) {
+      this.readReportesCompartido().catch(() => undefined);
+    }
+    if (hit) return Promise.resolve(hit.rows);
+    if (!this.reportesInFlight) return Promise.resolve([]);
+    return this.readReportesConTope(maxMsSinCopia);
   }
 
   private async readReportesConTope(maxMs = 8000): Promise<any[]> {
@@ -285,7 +313,7 @@ export class HomeService {
         : scopeGlobal
           ? this.payments.readCollection<any>('pagos')
           : this.payments.datosDelAlcance(complex || '').then((d) => d.pagos as any[]),
-      this.readReportesConTope(),
+      this.readReportesSinBloquear(),
       esPropietario ? Promise.resolve(null) : this.payments.getAlDiaReport(complex || '', scopeGlobal),
     ]);
 
