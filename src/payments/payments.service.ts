@@ -4,6 +4,7 @@ import { claveCache, generarConIA, guardarCache, hoyColombia, leerCache, parsear
 import { hoyISO, pagaCuota } from '../tenants/tenant-rules';
 import { armarRecordatorio, MesMora, mesesEnMora, PlantillasMora, variablesRecordatorio } from './recordatorio-mora.rules';
 import { inicioPorPagos, mesesConfirmadosAdmin } from './inicio-cobro.rules';
+import { construirIndice, datosDeConjunto, type IndiceConjuntos } from './indice-conjunto.rules';
 import { pagosDelConjunto } from './pagos-conjunto.rules';
 import { acuerdoAlDia } from '../notifications/recordatorios.rules';
 import { cuotasDeUnidad, fondoAbierto, fondoDePago as fondoDelPago, LineaExtra, resumenObligatorio, resumenObligatorioConjunto, resumenVoluntario, UnidadRef, validarLineaExtra } from './cobros-extra.rules';
@@ -269,6 +270,61 @@ export class PaymentsService {
     return this.firebase.liveValues<T>(`mirror/${name}`);
   }
 
+  // ------------------------------------------------------------------
+  // Índice por conjunto y por usuario (memoizado por versión de los datos)
+  // ------------------------------------------------------------------
+  private indiceMemo: { clave: string; promesa: Promise<IndiceConjuntos<Pago, Usuario>> } | null = null;
+
+  /**
+   * Índice de pagos y usuarios por conjunto y por usuario. Se arma UNA vez por
+   * versión de mirror/pagos + mirror/usuarios (Firebase avisa cada cambio), así
+   * que nunca sirve datos viejos y las consultas no recorren todos los conjuntos.
+   */
+  private async indice(): Promise<IndiceConjuntos<Pago, Usuario>> {
+    const [vp, vu] = await Promise.all([
+      this.firebase.liveVersion('mirror/pagos'),
+      this.firebase.liveVersion('mirror/usuarios'),
+    ]);
+    const memoizable = vp >= 0 && vu >= 0;
+    const clave = `${vp}:${vu}`;
+    if (memoizable && this.indiceMemo?.clave === clave) return this.indiceMemo.promesa;
+    const promesa = Promise.all([
+      this.readCollection<Pago>('pagos'),
+      this.readCollection<Usuario>('usuarios'),
+    ]).then(([pagos, usuarios]) => construirIndice(pagos, usuarios));
+    if (memoizable) {
+      const memo = { clave, promesa };
+      this.indiceMemo = memo;
+      promesa.catch(() => { if (this.indiceMemo === memo) this.indiceMemo = null; });
+    }
+    return promesa;
+  }
+
+  /**
+   * Pagos y usuarios del alcance pedido: solo los del conjunto. Sin conjunto
+   * (tareas internas o modo legado sin sesión) devuelve todo, como antes.
+   */
+  async datosDelAlcance(conjunto: string, isSuperAdmin = false): Promise<{ pagos: Pago[]; usuarios: Usuario[] }> {
+    if (isSuperAdmin || !conjunto) {
+      const [pagos, usuarios] = await Promise.all([
+        this.readCollection<Pago>('pagos'),
+        this.readCollection<Usuario>('usuarios'),
+      ]);
+      return { pagos, usuarios };
+    }
+    return datosDeConjunto(await this.indice(), conjunto);
+  }
+
+  /** Pagos de un usuario (clave exacta, como pagosDeUsuario), sin recorrer todos. */
+  async pagosDe(username: string): Promise<Pago[]> {
+    return ((await this.indice()).porUsuario.get(username) || []).slice();
+  }
+
+  /** Primer usuario con ese `usuario` exacto (equivale a usuarios.find). */
+  async usuarioDe(username: string): Promise<Usuario | undefined> {
+    return (await this.indice()).usuarioPorNombre.get(username);
+  }
+
   /** Pagos del año (filtra por que el concepto incluya el año). */
   private filterPagosByYear(pagos: Pago[], year: number): Pago[] {
     const y = String(year);
@@ -420,10 +476,7 @@ export class PaymentsService {
 
   /** Lista de propietarios del conjunto con su estado de pago (vista admin). */
   async getAdminList(conjunto: string, year: number, isSuperAdmin = false): Promise<AdminListItem[]> {
-    const [pagosAll, usuarios] = await Promise.all([
-      this.readCollection<Pago>('pagos'),
-      this.readCollection<Usuario>('usuarios'),
-    ]);
+    const { pagos: pagosAll, usuarios } = await this.datosDelAlcance(conjunto, isSuperAdmin);
     const pagos = this.filterPagosByYear(pagosAll, year);
 
     let users = usuarios.filter((u) => pagaCuota(u));
@@ -461,12 +514,9 @@ export class PaymentsService {
 
   /** Estado mes a mes de un usuario (para el detalle). */
   async getUserMonths(username: string, year: number): Promise<MonthStatus[]> {
-    const [pagosAll, usuarios] = await Promise.all([
-      this.readCollection<Pago>('pagos'),
-      this.readCollection<Usuario>('usuarios'),
-    ]);
+    // Solo los pagos de este usuario (índice), no los de todos los conjuntos.
+    const [pagosAll, u] = await Promise.all([this.pagosDe(username), this.usuarioDe(username)]);
     const pagos = this.filterPagosByYear(pagosAll, year);
-    const u = usuarios.find((x) => x.usuario === username);
     const ingreso = this.inicioCobro(u, pagosAll);
     const ingresoYear = ingreso?.year ?? 0;
     const ingresoMonthIndex = ingreso?.monthIndex ?? -1;
@@ -521,7 +571,7 @@ export class PaymentsService {
     fondos: { fondo: string; total: number; count: number }[];
     total: number;
   }> {
-    const pagosAll = await this.readCollection<Pago>('pagos');
+    const pagosAll = await this.pagosDe(username);
     const pagos = this.pagosDelAnio(pagosAll, year).filter(
       (p) => p.usuario === username && ['confirmado', 'parcial'].includes(String(p.estado || '').toLowerCase()),
     );
@@ -701,10 +751,7 @@ export class PaymentsService {
     totalAlDia: number;
     totalMora: number;
   }> {
-    const [pagosAll, usuarios] = await Promise.all([
-      this.readCollection<Pago>('pagos'),
-      this.readCollection<Usuario>('usuarios'),
-    ]);
+    const { pagos: pagosAll, usuarios } = await this.datosDelAlcance(conjunto, isSuperAdmin);
 
     const now = new Date();
     const diaDelMes = now.getDate();
@@ -753,7 +800,7 @@ export class PaymentsService {
 
   /** Pagos de un propietario en el año (su propia vista). */
   async getOwnerPayments(username: string, year: number): Promise<Pago[]> {
-    const pagosAll = await this.readCollection<Pago>('pagos');
+    const pagosAll = await this.pagosDe(username);
     return this.pagosDelAnio(pagosAll, year).filter((p) => p.usuario === username);
   }
 
@@ -763,10 +810,7 @@ export class PaymentsService {
    * de mirror/pagos, por lo que refleja de inmediato las escrituras del backend.
    */
   async getPaymentsList(conjunto: string, year: number, isSuperAdmin = false): Promise<Pago[]> {
-    const [pagosAll, usuarios] = await Promise.all([
-      this.readCollection<Pago>('pagos'),
-      this.readCollection<Usuario>('usuarios'),
-    ]);
+    const { pagos: pagosAll, usuarios } = await this.datosDelAlcance(conjunto, isSuperAdmin);
     // year <= 0 => TODOS los años (usado por el cuadre de caja global). En otro
     // caso, filtra por el año indicado (vía el texto del concepto).
     const pagos = year > 0 ? this.pagosDelAnio(pagosAll, year) : pagosAll;
@@ -811,9 +855,8 @@ export class PaymentsService {
   ): Promise<Array<{ username: string; name: string; phone: string; unit: string; meses: MesMora[]; cantidad: number; cuota: number; total: number; mensaje: string; tipo: keyof PlantillasMora; variables: Record<string, string> }>> {
     const hoy = opts.hoy || new Date();
     const anio = hoy.getFullYear();
-    const [pagosAll, usuarios, conjuntos] = await Promise.all([
-      this.readCollection<Pago>('pagos'),
-      this.readCollection<Usuario>('usuarios'),
+    const [{ pagos: pagosAll, usuarios }, conjuntos] = await Promise.all([
+      this.datosDelAlcance(conjunto),
       this.firebase.liveValues<any>('mirror/conjuntos').catch(() => [] as any[]),
     ]);
     const n = (x: unknown) => String(x ?? '').trim().toLowerCase();
@@ -852,10 +895,7 @@ export class PaymentsService {
 
   /** Deudores de un mes (sin pago confirmado) con teléfono, para recordatorios. */
   async getDebtors(conjunto: string, month: string, year: number, onlyWithPhone = true): Promise<Debtor[]> {
-    const [pagosAll, usuarios] = await Promise.all([
-      this.readCollection<Pago>('pagos'),
-      this.readCollection<Usuario>('usuarios'),
-    ]);
+    const { pagos: pagosAll, usuarios } = await this.datosDelAlcance(conjunto);
     const pagos = this.filterPagosByYear(pagosAll, year);
     let users = usuarios.filter((u) => pagaCuota(u));
     if (conjunto) users = users.filter((u) => (u.conjunto || '') === conjunto);
@@ -882,10 +922,7 @@ export class PaymentsService {
    * duplicados (p. ej. doble registro accidental). year<=0 => todos los años.
    */
   async getDuplicatePayments(conjunto: string, year: number, isSuperAdmin = false): Promise<DuplicateGroup[]> {
-    const [pagosAll, usuarios] = await Promise.all([
-      this.readCollection<Pago>('pagos'),
-      this.readCollection<Usuario>('usuarios'),
-    ]);
+    const { pagos: pagosAll, usuarios } = await this.datosDelAlcance(conjunto, isSuperAdmin);
     let pagos = year > 0 ? this.filterPagosByYear(pagosAll, year) : pagosAll;
     if (!isSuperAdmin && conjunto) {
       const delConjunto = new Set(
@@ -963,10 +1000,7 @@ export class PaymentsService {
    * Replica exactamente los cálculos que hacía kpi.tsx en el cliente.
    */
   async getFinanceSummary(conjunto: string, year: number, isSuperAdmin = false): Promise<FinanceSummary> {
-    const [pagosAll, usuarios] = await Promise.all([
-      this.readCollection<Pago>('pagos'),
-      this.readCollection<Usuario>('usuarios'),
-    ]);
+    const { pagos: pagosAll, usuarios } = await this.datosDelAlcance(conjunto, isSuperAdmin);
 
     // Pagos del conjunto (todos los años), solo Confirmado.
     let pagosConjunto = pagosAll;
@@ -1596,7 +1630,7 @@ export class PaymentsService {
    * 'revision' (Pendiente / Procesando). El mes y el año salen del concepto.
    */
   private async coberturaDe(usuario: string, fondo?: string): Promise<Map<number, 'pagado' | 'revision'>> {
-    const pagos = await this.readCollection<Pago>('pagos');
+    const pagos = await this.pagosDe(usuario);
     const out = new Map<number, 'pagado' | 'revision'>();
     // Cada fondo (tipo de recaudo) tiene su propia cobertura: pagar marzo de
     // Administración no cubre marzo de otro fondo.
@@ -1638,11 +1672,7 @@ export class PaymentsService {
     const hoy = new Date();
     const curY = hoy.getFullYear();
     const curIdx = this.idxDe(curY, hoy.getMonth());
-    const [usuarios, pagosAll] = await Promise.all([
-      this.readCollection<Usuario>('usuarios'),
-      this.readCollection<Pago>('pagos'),
-    ]);
-    const u = usuarios.find((x) => x.usuario === usuario);
+    const [u, pagosAll] = await Promise.all([this.usuarioDe(usuario), this.pagosDe(usuario)]);
     // El inicio es de la cuota de administración: en un recaudo extra solo
     // cuenta la fecha de ingreso (pagar administración no fija su inicio).
     const esAdmin = !String(fondo || '').trim() || String(fondo).trim().toLowerCase() === DEFAULT_FUND_NAME.toLowerCase();
@@ -1676,7 +1706,7 @@ export class PaymentsService {
       // Inquilino: la tarifa es la de la unidad (su propietario).
       const dueno = String((u as any)?.inquilino?.propietario || '').trim();
       const perfil = dueno && String((u as any)?.rol || '').toLowerCase() === 'inquilino'
-        ? usuarios.find((x) => String(x.usuario).toLowerCase() === dueno.toLowerCase()) || u
+        ? (await this.readCollection<Usuario>('usuarios')).find((x) => String(x.usuario).toLowerCase() === dueno.toLowerCase()) || u
         : u;
       cuota = c ? tarifaDeUsuario(c, perfil).valor : 0;
     } catch {
@@ -1865,6 +1895,10 @@ export class PaymentsService {
       conceptos = v.periodos.map((p) => `${fondoConcepto} ${p.mes} ${p.anio}`);
     }
 
+    // Cada pago queda marcado con el conjunto donde se hizo (el del dueño si el
+    // cliente no lo envía): forma parte de las finanzas de ese conjunto aunque
+    // el propietario se mude después.
+    const conjuntoPago = String(input.conjunto || (await this.usuarioDe(input.usuario).catch(() => undefined))?.conjunto || '');
     for (const concepto of conceptos) {
       const id = Date.now().toString() + Math.random().toString().slice(2, 5);
       const pago: any = {
@@ -1876,7 +1910,7 @@ export class PaymentsService {
         fecha: hoy,
         estado: input.estado,
         referencia: input.referencia,
-        conjunto: input.conjunto || '',
+        conjunto: conjuntoPago,
         conjuntoId: input.conjuntoId || '',
         // Tipo de recaudo (fondo). Si no viene, 'Administración' por defecto.
         tipoRecaudo: input.tipoRecaudo || 'Administración',
@@ -2001,10 +2035,7 @@ export class PaymentsService {
   async aportesDeRecaudo(conjunto: string, fondoNombre: string, isSuperAdmin = false, mes?: string) {
     const filtroMes = esMes(mes) ? mes : '';
     const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
-    const [pagosAll, usuarios] = await Promise.all([
-      this.readCollection<Pago>('pagos'),
-      this.readCollection<Usuario>('usuarios'),
-    ]);
+    const { pagos: pagosAll, usuarios } = await this.datosDelAlcance(conjunto, isSuperAdmin);
     let fondos: any[] = [];
     try { fondos = await this.funds.list(conjunto); } catch { fondos = []; }
     const f = fondos.find((x) => norm(x.nombre) === norm(fondoNombre));
@@ -2060,10 +2091,7 @@ export class PaymentsService {
   }
 
   async getRecaudosResumen(conjunto: string, isSuperAdmin = false) {
-    const [pagosAll, usuarios] = await Promise.all([
-      this.readCollection<Pago>('pagos'),
-      this.readCollection<Usuario>('usuarios'),
-    ]);
+    const { pagos: pagosAll, usuarios } = await this.datosDelAlcance(conjunto, isSuperAdmin);
     const hoy = hoyISO();
     const mes = hoy.slice(0, 7);
     let fondos: any[] = [];

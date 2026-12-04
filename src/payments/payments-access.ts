@@ -1,4 +1,4 @@
-import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import type { FirebaseService } from '../firebase/firebase.service';
 import { conjuntoPropioDelRequest } from '../auth/conjunto-scope';
 import { esPersonal } from '../auth/user-admin.rules';
@@ -36,7 +36,7 @@ async function perfilDe(firebase: FirebaseService, username: string): Promise<an
 
 /**
  * Alcance de una lectura agregada por conjunto (listas, resúmenes, reportes).
- * - superAdmin: respeta lo que pide (global o un conjunto).
+ * - superAdmin: debe indicar el conjunto (400 si no); nunca vista global.
  * - resto: SIEMPRE su propio conjunto; el flag `superAdmin` del cliente se ignora.
  * @param opts.soloPersonal   solo administración (admin o rol personalizado).
  * @param opts.sinResidentes  prohíbe a propietario/inquilino (listas con datos
@@ -51,7 +51,12 @@ export async function alcanceDePagos(
   const conjunto = String(pedido.conjunto ?? '').trim();
   const flagSA = pedido.superAdmin === true || pedido.superAdmin === 'true';
   if (!req?.user) return { conjunto, isSuperAdmin: flagSA };
-  if (esSuperAdmin(req)) return { conjunto, isSuperAdmin: flagSA };
+  // superAdmin: SIEMPRE sobre un conjunto concreto (ya no hay vista global de
+  // "Todos los conjuntos"). Opera como la administración de ese conjunto.
+  if (esSuperAdmin(req)) {
+    if (!conjunto) throw new BadRequestException('Elige un conjunto para ver esta información.');
+    return { conjunto, isSuperAdmin: false };
+  }
 
   if (opts.soloPersonal && !esPersonal(req.user.rol)) {
     throw new ForbiddenException('Esta consulta solo la puede hacer la administración.');

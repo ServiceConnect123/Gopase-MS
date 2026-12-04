@@ -34,6 +34,8 @@ interface LiveEntry {
   val: any;
   valReady: boolean;
   values: any[] | null;
+  /** Sube en cada snapshot: permite memoizar cálculos derivados por versión. */
+  version: number;
   ready: Promise<void>;
 }
 
@@ -72,6 +74,7 @@ export class FirebaseService implements OnModuleInit {
       this.app = initializeApp({ credential, databaseURL });
       this.enabled = true;
       this.logger.log(`Firebase Admin inicializado (RTDB: ${databaseURL}).`);
+      this.precargar();
     } catch (err: any) {
       this.logger.error(`No se pudo inicializar Firebase Admin: ${err?.message || err}`);
     }
@@ -184,6 +187,32 @@ export class FirebaseService implements OnModuleInit {
     return entry.values.slice() as T[];
   }
 
+  /** Colecciones que casi toda petición usa: se cargan al arrancar. */
+  private static versionSeq = 0;
+
+  static readonly PRECARGA = ['mirror/pagos', 'mirror/usuarios', 'mirror/conjuntos'];
+
+  /**
+   * Abre los listeners de las colecciones calientes apenas arranca el servidor,
+   * para que tras un reinicio o despliegue el primer usuario no pague la carga
+   * completa desde Firebase. Fire-and-forget: un fallo aquí no afecta el arranque.
+   */
+  private precargar(): void {
+    const t0 = Date.now();
+    Promise.all(FirebaseService.PRECARGA.map((p) => this.liveEntry(p).catch(() => null)))
+      .then(() => this.logger.log(`Precarga de colecciones lista en ${Date.now() - t0} ms.`))
+      .catch(() => undefined);
+  }
+
+  /**
+   * Versión actual de `path` (sube con cada cambio en Firebase). -1 si no hay
+   * listener en vivo: en ese caso el caller no debe memoizar.
+   */
+  async liveVersion(path: string): Promise<number> {
+    const entry = await this.liveEntry(path).catch(() => null);
+    return entry ? entry.version : -1;
+  }
+
   /** Abre (una sola vez) el listener del path y espera su primer snapshot. */
   private async liveEntry(path: string): Promise<LiveEntry | null> {
     let entry = this.live.get(path);
@@ -197,7 +226,7 @@ export class FirebaseService implements OnModuleInit {
       });
       // Evita un unhandledRejection si el listener se cancela sin nadie esperando.
       ready.catch(() => undefined);
-      const created: LiveEntry = { snap: null, val: null, valReady: false, values: null, ready };
+      const created: LiveEntry = { snap: null, val: null, valReady: false, values: null, version: 0, ready };
       entry = created;
       this.live.set(path, created);
 
@@ -207,6 +236,8 @@ export class FirebaseService implements OnModuleInit {
           created.snap = snap;
           created.valReady = false;
           created.values = null;
+          // Contador global: si un listener se recrea, la versión nunca se repite.
+          created.version = ++FirebaseService.versionSeq;
           resolveReady();
         },
         (err: any) => {

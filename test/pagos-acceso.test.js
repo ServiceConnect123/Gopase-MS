@@ -45,8 +45,14 @@ test('las listas del conjunto no son para residentes; portería sí', async () =
   await prohibido(a.alcanceDePagos(req('vig', 'vigilante'), firebase, {}, { soloPersonal: true }));
 });
 
-test('el superAdmin conserva el alcance global', async () => {
-  const r = await a.alcanceDePagos(req('root', 'superAdmin'), firebase, { conjunto: '', superAdmin: 'true' });
+test('el superAdmin siempre opera sobre un conjunto (sin vista global)', async () => {
+  await assert.rejects(
+    () => a.alcanceDePagos(req('root', 'superAdmin'), firebase, { conjunto: '', superAdmin: 'true' }),
+    /Elige un conjunto/,
+  );
+  const r = await a.alcanceDePagos(req('root', 'superAdmin'), firebase, { conjunto: 'Conjunto B', superAdmin: 'true' });
+  assert.deepEqual(r, { conjunto: 'Conjunto B', isSuperAdmin: false });
+});
   assert.deepEqual(r, { conjunto: '', isSuperAdmin: true });
 });
 

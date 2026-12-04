@@ -279,7 +279,12 @@ export class HomeService {
     const esPropietario = role === 'propietario';
     const [userDocs, pagoDocs, reporteRows, reporte] = await Promise.all([
       this.payments.readCollection<any>('usuarios'),
-      esPropietario ? Promise.resolve([] as any[]) : this.payments.readCollection<any>('pagos'),
+      // Solo los pagos del conjunto (índice por conjunto), no los de todos.
+      esPropietario
+        ? Promise.resolve([] as any[])
+        : scopeGlobal
+          ? this.payments.readCollection<any>('pagos')
+          : this.payments.datosDelAlcance(complex || '').then((d) => d.pagos as any[]),
       this.readReportesConTope(),
       esPropietario ? Promise.resolve(null) : this.payments.getAlDiaReport(complex || '', scopeGlobal),
     ]);
