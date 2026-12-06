@@ -711,7 +711,7 @@ export class PaymentsController {
   async mover(@Req() req: any, @Param('id') id: string, @Body() body: { mes: number; anio: number }) {
     await assertPuedeAdministrarPago(req, this.firebase, id);
     const v = validarDestino(body);
-    if (!v.ok) return { success: false, message: v.message };
+    if (!v.ok) return { success: false, message: (v as { message: string }).message };
     const por = {
       usuario: String(req?.user?.username || req?.user?.usuario || req?.user?.uid || req?.user?.sub || ''),
       rol: String(req?.user?.rol || req?.user?.role || ''),
