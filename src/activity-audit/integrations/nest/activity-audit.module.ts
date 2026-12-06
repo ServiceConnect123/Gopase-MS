@@ -101,7 +101,7 @@ export class ActivityAuditModule {
         },
         { provide: ERROR_ISSUE_SOURCE, useValue: options.issueSource ?? null },
       ],
-      exports: [ACTIVITY_LOGGER, SESSION_TRACKER],
+      exports: [ACTIVITY_LOGGER, SESSION_TRACKER, ERROR_ISSUE_SOURCE],
     };
   }
 }

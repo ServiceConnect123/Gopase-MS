@@ -219,7 +219,8 @@ export function textoContexto(c: ContextoAgente): string {
 }
 
 export interface Turno {
-  r: 'u' | 'a';
+  /** u = usuario, a = agente (IA), h = persona de GoPase (respuesta desde la consola). */
+  r: 'u' | 'a' | 'h';
   t: string;
   ts: number;
 }
@@ -227,7 +228,7 @@ export interface Turno {
 export function promptAgente(op: { contexto: string; historial: Turno[]; mensaje: string; hoy: string; appUrl?: string }): string {
   const hist = (op.historial || [])
     .slice(-MAX_HISTORIAL)
-    .map((h) => `${h.r === 'u' ? 'Usuario' : 'Agente'}: ${h.t}`)
+    .map((h) => `${h.r === 'u' ? 'Usuario' : h.r === 'h' ? 'Asesor de GoPase' : 'Agente'}: ${h.t}`)
     .join('\n');
   return `Eres el asistente de atención al cliente de GoPase por WhatsApp. Hoy es ${op.hoy}.
 Responde en español de Colombia, cálido y breve (máximo 5 líneas, sin markdown salvo *negrilla* de WhatsApp).

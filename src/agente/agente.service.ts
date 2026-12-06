@@ -33,6 +33,7 @@ import {
   ultimosPagos,
   usuarioPorTelefono,
 } from './agente.rules';
+import { umbralesSalud } from '../consola/consola.rules';
 
 const RAIZ = 'agente';
 /** Espera para juntar varios mensajes seguidos del mismo chat en una sola respuesta. */
@@ -92,12 +93,21 @@ export class AgenteService implements OnModuleInit, OnModuleDestroy {
    * Avisa al superadmin por WhatsApp si el número global dejó de recibir chats
    * privados o se reconecta demasiado. Se configura con AGENTE_ALERTA_SIN_MENSAJES_H
    * (horas, 0 = no avisar; por defecto 24) y AGENTE_ALERTA_CAIDAS_HORA (por defecto 6).
+   * Si el superadmin los guardó en la consola (RTDB config/consola), mandan esos.
    */
   async revisarSalud(ahora = Date.now()): Promise<void> {
     const salud = this.whatsapp.saludGlobal();
+    const consola = this.firebase.isEnabled()
+      ? await this.firebase.db().ref('config/consola').get().then((s) => s.val()).catch(() => null)
+      : null;
+    const umbral = umbralesSalud(
+      consola,
+      numEnv(process.env.AGENTE_ALERTA_SIN_MENSAJES_H, 24),
+      numEnv(process.env.AGENTE_ALERTA_CAIDAS_HORA, 6),
+    );
     const r = revisarSaludGlobal(salud, this.estadoSalud, ahora, {
-      sinMensajesMs: numEnv(process.env.AGENTE_ALERTA_SIN_MENSAJES_H, 24) * 3_600_000,
-      maxCaidasHora: numEnv(process.env.AGENTE_ALERTA_CAIDAS_HORA, 6),
+      sinMensajesMs: umbral.sinMensajesH * 3_600_000,
+      maxCaidasHora: umbral.caidasHora,
       silencioCaidasMs: 3 * 3_600_000,
     });
     this.estadoSalud = r.estado;
@@ -268,7 +278,16 @@ export class AgenteService implements OnModuleInit, OnModuleDestroy {
     await this.firebase
       .db()
       .ref(`${RAIZ}/casos`)
-      .push({ ts: new Date().toISOString(), chat: m.chatJid, usuario: String(usuario?.usuario || ''), conjunto: String(usuario?.conjunto || ''), motivo, mensaje: String(texto || '').slice(0, 500) })
+      .push({
+        ts: new Date().toISOString(),
+        chat: m.chatJid,
+        // Dígitos del remitente: la consola responde al chat del número (un @lid sin teléfono no llega).
+        telefono: String(m.telefono || '').replace(/\D/g, ''),
+        usuario: String(usuario?.usuario || ''),
+        conjunto: String(usuario?.conjunto || ''),
+        motivo,
+        mensaje: String(texto || '').slice(0, 500),
+      })
       .catch(() => undefined);
   }
 

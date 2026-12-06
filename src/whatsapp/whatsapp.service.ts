@@ -1162,6 +1162,25 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Resumen (solo lectura) de las sesiones de conjuntos en ESTE servidor, para la
+   * consola del superadmin. No incluye la global (ver `saludGlobal`). Sin teléfonos.
+   */
+  resumenSesiones(): Array<{ key: string; conectado: boolean; esperandoQr: boolean; lecturaPagos: { grupos: number; chats: boolean } | null }> {
+    const keys = new Set<string>([...this.sessions.keys(), ...this.lectura.keys()]);
+    keys.delete(WhatsappService.DEFAULT_KEY);
+    return [...keys].sort().map((key) => {
+      const s = this.sessions.get(key);
+      const l = this.lectura.get(key);
+      return {
+        key,
+        conectado: !!(s && s.ready && s.sock),
+        esperandoQr: !!(s && !s.ready && (s.currentQr || s.pairingCode)),
+        lecturaPagos: l ? { grupos: l.grupos.size, chats: l.chats } : null,
+      };
+    });
+  }
+
+  /**
    * Responde en un chat privado desde el número global de GoPase.
    * Si el chat llegó como `@lid` y se conoce el teléfono, se responde al chat del
    * número (`@s.whatsapp.net`): enviar al LID sin sesión Signal hacia él no da
