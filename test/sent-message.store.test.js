@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
-const { SentMessageStore, fechaBucket, MSG_STORE_ROOT, ENTREGA_ROOT, WA_STATUS } = require(
+const { SentMessageStore, fechaBucket, MSG_STORE_ROOT, ENTREGA_ROOT, WA_STATUS, agregarAlLote } = require(
   path.join(__dirname, '../dist/whatsapp/sent-message.store.js'),
 );
 
@@ -129,4 +129,19 @@ test('limpieza: borra días vencidos y conserva los recientes', async () => {
   await s.limpiarViejos(now);
   assert.ok(fb.data[MSG_STORE_ROOT][fechaBucket(now)]);
   assert.strictEqual(fb.data[MSG_STORE_ROOT][fechaBucket(now - 5 * 86400_000)], undefined);
+});
+
+test('lote: nunca deja una ruta y su ancestro juntos (RTDB rechaza el update)', () => {
+  const ancestros = (l) => Object.keys(l).some((a) => Object.keys(l).some((b) => b.startsWith(a + '/')));
+  // Recibo después del envío, en el mismo lote: se mezcla dentro del envío.
+  const l = {};
+  agregarAlLote(l, 'wsp_entrega/20261205/ID', { estado: 'enviado', to: 'x' });
+  agregarAlLote(l, 'wsp_entrega/20261205/ID/estado', 'entregado');
+  agregarAlLote(l, 'wsp_entrega/20261205/ID/entregadoEn', 5);
+  assert.deepStrictEqual(l, { 'wsp_entrega/20261205/ID': { estado: 'entregado', to: 'x', entregadoEn: 5 } });
+  // Ruta padre después de sus hijas: las reemplaza.
+  const l2 = { 'a/b/c': 1, 'a/b/d': 2, 'a/x': 3 };
+  agregarAlLote(l2, 'a/b', { z: 1 });
+  assert.deepStrictEqual(l2, { 'a/x': 3, 'a/b': { z: 1 } });
+  assert.ok(!ancestros(l) && !ancestros(l2));
 });

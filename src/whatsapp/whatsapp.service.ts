@@ -1156,9 +1156,16 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     return id.split('@')[0].split(':')[0].replace(/\D/g, '');
   }
 
-  /** Responde en un chat privado desde el número global de GoPase. */
-  async responderGlobal(jid: string, texto: string): Promise<boolean> {
-    return this.responder('', jid, texto);
+  /**
+   * Responde en un chat privado desde el número global de GoPase.
+   * Si el chat llegó como `@lid` y se conoce el teléfono, se responde al chat del
+   * número (`@s.whatsapp.net`): enviar al LID sin sesión Signal hacia él no da
+   * error, pero el mensaje nunca llega (el agente "respondía" y nadie lo veía).
+   */
+  async responderGlobal(jid: string, texto: string, telefono?: string): Promise<boolean> {
+    const tel = String(telefono || '').replace(/\D/g, '');
+    const destino = String(jid || '').endsWith('@lid') && tel.length >= 10 ? `${tel}@s.whatsapp.net` : jid;
+    return this.responder('', destino, texto);
   }
 
   private esChatPrivado(jid: unknown): boolean {
@@ -1506,12 +1513,26 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
 
   /** Responde a un JID (chat privado del remitente) desde la sesión del conjunto. */
   async responder(conjunto: string, jid: string, texto: string): Promise<boolean> {
-    const session = this.sesionPropia(conjunto);
-    if (!session || !jid || !String(texto || '').trim()) return false;
+    const key = this.normalizeKey(conjunto);
+    if (!jid || !String(texto || '').trim()) return false;
+    // La sesión se cae y reconecta sola (~6 s): se espera en vez de perder la respuesta.
+    let session = this.sesionPropia(conjunto);
+    for (let i = 0; !session && i < 15; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      session = this.sesionPropia(conjunto);
+    }
+    if (!session) {
+      this.logger.warn(`[${key}] No se pudo responder a ${jid}: la sesión no está conectada.`);
+      return false;
+    }
     try {
       const exp = this.temporales.de(session.key, jid);
       const sent = await session.sock!.sendMessage(jid, { text: texto }, exp ? { ephemeralExpiration: exp } : undefined);
-      if (sent?.key?.id && sent.message) this.store.remember(session.key, sent.key.id, sent.message);
+      // Se sigue la entrega como cualquier envío: recibos en el log y reenvío si no llega.
+      if (sent?.key?.id && sent.message) {
+        this.store.registrarEnvio({ sesion: session.key, conjunto: key, to: jid, id: sent.key.id, message: sent.message, tipo: 'texto' });
+      }
+      this.logger.log(`[${session.key}] Respuesta enviada a …${jid.split('@')[0].slice(-4)}@${jid.split('@')[1] || ''} (${sent?.key?.id || 'sin id'}).`);
       return true;
     } catch (e: any) {
       this.logger.warn(`[${session.key}] No se pudo responder a ${jid}: ${e?.message}`);

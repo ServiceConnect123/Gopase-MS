@@ -177,7 +177,7 @@ export class AgenteService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     if (lim === 'aviso') {
-      await this.whatsapp.responderGlobal(m.chatJid, RESPUESTA_LIMITE);
+      await this.responder(m, RESPUESTA_LIMITE);
       return;
     }
 
@@ -186,7 +186,7 @@ export class AgenteService implements OnModuleInit, OnModuleDestroy {
 
     // Comprobantes: no se registran por este número.
     if (m.tieneImagen && !texto) {
-      await this.whatsapp.responderGlobal(m.chatJid, RESPUESTA_COMPROBANTE(conjunto));
+      await this.responder(m, RESPUESTA_COMPROBANTE(conjunto));
       return;
     }
 
@@ -219,7 +219,10 @@ export class AgenteService implements OnModuleInit, OnModuleDestroy {
       await this.escalar(m, usuario, texto, `IA no disponible (${r.motivo || 'respuesta'})`, RESPUESTA_SIN_IA);
       return;
     }
-    await this.whatsapp.responderGlobal(m.chatJid, out.respuesta);
+    if (!(await this.responder(m, out.respuesta))) {
+      await this.escalar(m, usuario, texto, 'La respuesta del agente no se pudo enviar', null);
+      return;
+    }
     await this.guardarTurnos(ck, [
       { r: 'u', t: texto, ts: Date.now() },
       { r: 'a', t: out.respuesta, ts: Date.now() },
@@ -228,11 +231,19 @@ export class AgenteService implements OnModuleInit, OnModuleDestroy {
     if (out.escalar) await this.escalar(m, usuario, texto, out.motivo || 'El agente no pudo resolverlo', null);
   }
 
+  /** Responde al chat y deja en el log si salió o no (antes fallaba en silencio). */
+  private async responder(m: MensajeAgente, texto: string): Promise<boolean> {
+    const ok = await this.whatsapp.responderGlobal(m.chatJid, texto, m.telefono).catch(() => false);
+    if (!ok) this.logger.warn(`[agente] No se pudo enviar la respuesta a …${String(m.telefono || '').slice(-4) || 'sin teléfono'}.`);
+    return ok;
+  }
+
   /** Pasa el caso al superadministrador y pausa el agente en ese chat. */
   private async escalar(m: MensajeAgente, usuario: any, texto: string, motivo: string, respuesta: string | null = RESPUESTA_ESCALADO) {
     const ck = this.chatKey(m.chatJid);
+    this.logger.log(`[agente] Caso pasado al superadmin: ${motivo}.`);
     if (respuesta) {
-      await this.whatsapp.responderGlobal(m.chatJid, respuesta);
+      await this.responder(m, respuesta);
       await this.guardarTurnos(ck, [
         { r: 'u', t: texto || '(imagen)', ts: Date.now() },
         { r: 'a', t: respuesta, ts: Date.now() },

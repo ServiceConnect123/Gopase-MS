@@ -374,13 +374,18 @@ export class SentMessageStore {
       await this.firebase.db().ref().update(lote);
     } catch (e: any) {
       this.logger.warn(`No se pudo guardar el lote de WhatsApp (${Object.keys(lote).length} rutas): ${e?.message}`);
-      // Un reintento en el próximo lote, sin crecer sin límite.
-      if (Object.keys(this.pendiente).length < 2000) this.pendiente = { ...lote, ...this.pendiente };
+      // Un reintento en el próximo lote, sin crecer sin límite. Lo nuevo se aplica
+      // encima de lo viejo ruta por ruta (sin dejar una ruta y su padre a la vez).
+      if (Object.keys(this.pendiente).length < 2000) {
+        const nuevo = this.pendiente;
+        this.pendiente = lote;
+        for (const [p, v] of Object.entries(nuevo)) agregarAlLote(this.pendiente, p, v);
+      }
     }
   }
 
   private encolar(path: string, value: any): void {
-    this.pendiente[path] = value;
+    agregarAlLote(this.pendiente, path, value);
     if (!this.timer) {
       this.timer = setTimeout(() => {
         this.timer = null;
@@ -410,4 +415,32 @@ export class SentMessageStore {
     const { id: _id, fecha: _f, ...resto } = e;
     return Object.fromEntries(Object.entries(resto).filter(([, v]) => v !== undefined));
   }
+}
+
+/**
+ * Agrega una escritura al lote multi-ruta de RTDB. `update()` falla si una ruta
+ * es ancestro de otra (p. ej. `wsp_entrega/<dia>/<id>` y `.../<id>/estado`, que
+ * pasa cuando el recibo llega antes de guardar el envío), y como el lote fallido
+ * se reintentaba completo, desde ese momento no se guardaba nada más. Aquí:
+ *   - si ya hay un ancestro en el lote, el valor se mezcla dentro de él;
+ *   - si no, la ruta reemplaza a sus descendientes (igual que escribirlas en orden).
+ */
+export function agregarAlLote(lote: Record<string, any>, path: string, value: any): void {
+  for (const p of Object.keys(lote)) {
+    if (path.startsWith(p + '/')) {
+      const partes = path.slice(p.length + 1).split('/');
+      const base = lote[p] && typeof lote[p] === 'object' && !Array.isArray(lote[p]) ? { ...lote[p] } : {};
+      let nodo: any = base;
+      for (let i = 0; i < partes.length - 1; i++) {
+        const k = partes[i];
+        nodo[k] = nodo[k] && typeof nodo[k] === 'object' && !Array.isArray(nodo[k]) ? { ...nodo[k] } : {};
+        nodo = nodo[k];
+      }
+      nodo[partes[partes.length - 1]] = value;
+      lote[p] = base;
+      return;
+    }
+  }
+  for (const p of Object.keys(lote)) if (p.startsWith(path + '/')) delete lote[p];
+  lote[path] = value;
 }

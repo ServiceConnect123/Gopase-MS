@@ -71,7 +71,7 @@ export class AccesosService {
    * Devuelve true si atendió el mensaje (el agente no debe seguir).
    */
   async atenderPedido(m: { chatJid: string; telefono: string; nombre?: string }, usuarios: any[]): Promise<boolean> {
-    const responder = (t: string) => this.whatsapp.responderGlobal(m.chatJid, t);
+    const responder = (t: string) => this.whatsapp.responderGlobal(m.chatJid, t, m.telefono);
     const tel = ult10(m.telefono);
     if (tel.length < 10) {
       await responder(RESPUESTA_SIN_NUMERO);
