@@ -16,6 +16,7 @@ import {
 } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
 import { assertConjuntoPermitido, esSuperAdmin, WspAccessGuard, WspRoles } from '../auth/wsp-access.guard';
+import { validarDestino } from './mover-mes.rules';
 import { esPersonal } from '../auth/user-admin.rules';
 import { generateReceiptPng } from '../notifications/receipt-image.generator';
 import { hoyISO, PagadoPor, pagadoPorInquilino, puedePagarPorCuenta } from '../tenants/tenant-rules';
@@ -696,6 +697,26 @@ export class PaymentsController {
     // Si cambia el titular, el nuevo también debe ser del conjunto del admin.
     if (body?.usuario !== undefined) await assertPuedeVerCuenta(req, this.firebase, String(body.usuario));
     return this.payments.updatePayment(id, body);
+  }
+
+  @ApiOperation({ summary: 'Mover un pago a otro mes (corrige el mes del concepto y deja historial)' })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: { mes: { type: 'number', description: '0 = enero … 11 = diciembre' }, anio: { type: 'number' } },
+      required: ['mes', 'anio'],
+    },
+  })
+  @Post(':id/mover')
+  async mover(@Req() req: any, @Param('id') id: string, @Body() body: { mes: number; anio: number }) {
+    await assertPuedeAdministrarPago(req, this.firebase, id);
+    const v = validarDestino(body);
+    if (!v.ok) return { success: false, message: v.message };
+    const por = {
+      usuario: String(req?.user?.username || req?.user?.usuario || req?.user?.uid || req?.user?.sub || ''),
+      rol: String(req?.user?.rol || req?.user?.role || ''),
+    };
+    return this.payments.moverPagoMes(id, v.mes, v.anio, por);
   }
 
   @ApiOperation({ summary: 'Eliminar un pago' })

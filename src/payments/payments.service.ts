@@ -28,6 +28,7 @@ import { ReportsService } from '../reports/reports.service';
 import { FundsService, DEFAULT_FUND_NAME } from '../funds/funds.service';
 import { ReceiptData } from '../notifications/receipt-image.generator';
 import { frontendUrl } from '../common/app-env';
+import { etiquetaMes, mesAnioDeConcepto, MovimientoHistorial, moverConcepto, pagoQueOcupa } from './mover-mes.rules';
 
 /**
  * Lecturas y cálculos de la pantalla de Pagos, movidos del frontend al backend.
@@ -2576,6 +2577,51 @@ export class PaymentsService {
     });
     await ref.update(patch);
     return { success: true };
+  }
+
+  /**
+   * Mueve un pago a otro mes (corrige un pago registrado en el mes equivocado):
+   * reescribe el mes y el año del concepto, sin tocar monto, estado ni
+   * comprobante, y deja el cambio en `historial`. No mueve si otro pago (no
+   * rechazado) del mismo usuario y tipo de recaudo ya ocupa ese mes.
+   */
+  async moverPagoMes(
+    id: string,
+    mes: number,
+    anio: number,
+    por: { usuario: string; rol: string },
+  ): Promise<{ success: boolean; message?: string; pago?: any; desde?: string; hacia?: string }> {
+    if (!id) return { success: false, message: 'ID de pago requerido' };
+    const ref = this.firebase.db().ref(`mirror/pagos/${this.safeKey(id)}`);
+    const snap = await ref.get();
+    if (!snap.exists()) return { success: false, message: 'El pago no existe.' };
+    const pago = { ...(snap.val() || {}), id } as any;
+    const actual = mesAnioDeConcepto(String(pago.concepto || ''));
+    if (!actual) return { success: false, message: 'El concepto de este pago no tiene mes y año: corrígelo desde Editar.' };
+    if (actual.mes === mes && actual.anio === anio) return { success: false, message: 'El pago ya está en ese mes.' };
+    const concepto = moverConcepto(String(pago.concepto || ''), mes, anio);
+    if (!concepto) return { success: false, message: 'No se pudo cambiar el mes del concepto.' };
+
+    const todos = (await this.firebase.liveValues<any>('mirror/pagos').catch(() => [] as any[])) || [];
+    const ocupa = pagoQueOcupa(todos.map((p: any) => ({ ...p, id: String(p?.id ?? '') })), pago, mes, anio);
+    const hacia = etiquetaMes({ mes, anio });
+    if (ocupa) {
+      const fondo = String(pago.tipoRecaudo || 'Administración');
+      return { success: false, message: `${hacia} ya tiene un pago de ${fondo} (${String(ocupa.estado || 'registrado').toLowerCase()}).` };
+    }
+
+    const desde = etiquetaMes(actual);
+    const mov: MovimientoHistorial = {
+      ts: new Date().toISOString(),
+      accion: 'mover',
+      desde,
+      hacia,
+      por: String(por.usuario || ''),
+      rol: String(por.rol || ''),
+    };
+    const historial = Array.isArray(pago.historial) ? [...pago.historial, mov] : [mov];
+    await ref.update({ concepto, historial: historial.slice(-50), _fbWrite: true });
+    return { success: true, pago: { id, concepto, historial }, desde, hacia };
   }
 
   /** Elimina un pago de mirror/pagos. */
