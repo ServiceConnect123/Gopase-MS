@@ -28,7 +28,7 @@ import {
 } from './firebase-auth-state';
 import { Entrega, SentMessageStore } from './sent-message.store';
 import { SessionLock } from './session-lock';
-import { resolverWaVersion, WaVersion } from './wa-version';
+import { parseWaVersion, resolverWaVersion, WaVersion } from './wa-version';
 import { TemporalesPorChat, expiracionDe } from './temporales';
 import { CanalWsp, sesionesCandidatas } from './remitente.rules';
 import {
@@ -52,6 +52,11 @@ import {
 } from '../pagos-whatsapp/pagos-wsp.imagen';
 import { pareceAvisoDePago } from '../pagos-whatsapp/pagos-wsp.induccion';
 import { parsearMensajeLibre } from '../pagos-whatsapp/pagos-wsp.parser';
+
+/** Última versión de WhatsApp Web que funcionó (la usa una instancia nueva si no puede consultarla). */
+const WA_VERSION_RTDB = 'config/wa_version';
+/** Respaldo si tampoco hay una guardada: vigente el 6-dic-2026 (la del paquete da 405). */
+const WA_VERSION_RESPALDO: WaVersion = [2, 3000, 1057620564];
 
 /**
  * libsignal (dependencia de Baileys) imprime con console.error un stack completo
@@ -1504,11 +1509,27 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
         this.logger.log(`Versión de WhatsApp Web: ${r.version.join('.')} (${r.origen}).`);
       }
       this.waVersionCache = { version: r.version, at: ahora };
+      // Se guarda para la próxima instancia: si al arrancar la consulta falla,
+      // la versión del paquete hace que WhatsApp cierre con 405 y no hay QR.
+      if (this.firebase.isEnabled()) {
+        this.firebase.db().ref(WA_VERSION_RTDB).set({ v: r.version.join(','), at: ahora }).catch(() => undefined);
+      }
       return r.version;
     }
     if (this.waVersionCache) return this.waVersionCache.version;
-    this.logger.warn('No se pudo obtener la versión vigente de WhatsApp Web: se usa la del paquete.');
-    return undefined;
+    // Consulta fallida (pasa al arrancar una instancia nueva): última versión que sirvió.
+    const guardada = this.firebase.isEnabled()
+      ? parseWaVersion((await this.firebase.db().ref(WA_VERSION_RTDB).get().catch(() => null))?.val()?.v)
+      : null;
+    if (guardada) {
+      this.logger.warn(`No se pudo consultar la versión de WhatsApp Web: se usa la última conocida ${guardada.join('.')}.`);
+      // Caché corta: se vuelve a consultar la vigente en 10 min.
+      this.waVersionCache = { version: guardada, at: ahora - 6 * 3600_000 + 10 * 60_000 };
+      return guardada;
+    }
+    this.logger.warn(`No se pudo obtener la versión vigente de WhatsApp Web: se usa la de respaldo ${WA_VERSION_RESPALDO.join('.')}.`);
+    this.waVersionCache = { version: WA_VERSION_RESPALDO, at: ahora - 6 * 3600_000 + 10 * 60_000 };
+    return WA_VERSION_RESPALDO;
   }
 
   /** Responde a un JID (chat privado del remitente) desde la sesión del conjunto. */
