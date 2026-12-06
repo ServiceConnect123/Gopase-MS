@@ -261,6 +261,8 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
   private eventosGlobal: EventoGlobal[] = [];
   private eventosGlobalCargados = false;
   private eventosGlobalTimer: NodeJS.Timeout | null = null;
+  /** Tras «Reiniciar conexión» desde GoPase, el cierre que provoca no se anota como caída. */
+  private cierreGlobalEsperadoHasta = 0;
 
   /** Fotos sin #pago recientes (solo referencia, en memoria, 5 min) por si el #pago llega aparte. */
   /** Comprobantes sin pie que esperan el texto del remitente (unidad, mes). */
@@ -1023,7 +1025,7 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
           const t = Date.now();
           this.caidasGlobal = [...this.caidasGlobal.filter((x) => t - x <= 3_600_000), t];
           this.conectadoDesdeGlobal = 0;
-          if (!session.stopped && !this.shuttingDown) {
+          if (!session.stopped && !this.shuttingDown && Date.now() > this.cierreGlobalEsperadoHasta) {
             const code = (lastDisconnect?.error as Boom)?.output?.statusCode;
             this.registrarEventoGlobal(tipoCierre(code), textoEvento(tipoCierre(code), code));
           }
@@ -1202,16 +1204,20 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     return this.eventosGlobal.slice();
   }
 
-  private async cargarEventosGlobal(): Promise<void> {
-    if (this.eventosGlobalCargados || !this.firebase.isEnabled()) return;
+  /** Completa el registro con lo guardado en RTDB. Devuelve false si no se pudo leer. */
+  private async cargarEventosGlobal(): Promise<boolean> {
+    if (this.eventosGlobalCargados) return true;
+    if (!this.firebase.isEnabled()) return false;
     try {
       const raw = (await this.firebase.db().ref(EVENTOS_GLOBAL_RTDB).get()).val();
       // Lo de este proceso (más nuevo) va primero; se completa con lo guardado.
       const guardados = normalizarEventos(raw).filter((e) => !this.eventosGlobal.some((x) => x.ts === e.ts && x.tipo === e.tipo));
       this.eventosGlobal = [...this.eventosGlobal, ...guardados].sort((a, b) => b.ts - a.ts).slice(0, 50);
       this.eventosGlobalCargados = true;
+      return true;
     } catch {
       /* se reintenta en la próxima lectura */
+      return false;
     }
   }
 
@@ -1221,8 +1227,9 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     if (!this.firebase.isEnabled() || this.eventosGlobalTimer) return;
     this.eventosGlobalTimer = setTimeout(() => {
       this.eventosGlobalTimer = null;
+      // Sin leer antes lo guardado, no se escribe: así no se borra el historial.
       this.cargarEventosGlobal()
-        .then(() => this.firebase.db().ref(EVENTOS_GLOBAL_RTDB).set(this.eventosGlobal))
+        .then((ok) => (ok ? this.firebase.db().ref(EVENTOS_GLOBAL_RTDB).set(this.eventosGlobal) : undefined))
         .catch((e) => this.logger.warn(`No se pudo guardar el registro del número global: ${e?.message}`));
     }, 2_000);
     this.eventosGlobalTimer.unref?.();
@@ -1666,6 +1673,7 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     );
     if (key === WhatsappService.DEFAULT_KEY) {
       this.conectadoDesdeGlobal = 0;
+      this.cierreGlobalEsperadoHasta = Date.now() + 15_000;
       this.registrarEventoGlobal('reiniciado');
     }
     session.stopped = false;

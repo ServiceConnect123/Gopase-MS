@@ -241,9 +241,6 @@ export class BillingController {
   // ===========================================================================
 
   @ApiOperation({
-    summary: 'Obtiene la configuración de ePayco (superAdmin). La privateKey se enmascara.',
-  })
-  @ApiOperation({
     summary: 'Estado de la pasarela para la consola (superAdmin): último pago y última notificación de ePayco, conjuntos que la usan. Sin llaves.',
   })
   @UseGuards(SuperAdminGuard)
@@ -260,6 +257,9 @@ export class BillingController {
     return { success: r.ok, message: r.ok ? 'ePayco respondió bien: las llaves funcionan.' : r.motivo };
   }
 
+  @ApiOperation({
+    summary: 'Obtiene la configuración de ePayco (superAdmin). La privateKey se enmascara.',
+  })
   @UseGuards(SuperAdminGuard)
   @Get('epayco/config')
   async getEpaycoConfig() {

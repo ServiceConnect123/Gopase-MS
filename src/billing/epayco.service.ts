@@ -315,7 +315,7 @@ export class EpaycoService {
     // Para la consola: cuándo llegó la última notificación y cómo terminó.
     if (this.firebase.isEnabled()) {
       this.firebase.db().ref(ULTIMO_WEBHOOK_RTDB)
-        .set({ ts: Date.now(), resultado: r.success ? 'ok' : 'rechazado' })
+        .set({ ts: Date.now(), resultado: !r.success ? 'rechazado' : /ignorada/i.test(String(r.message || '')) ? 'ignorado' : 'ok' })
         .catch(() => undefined);
     }
     return r;
