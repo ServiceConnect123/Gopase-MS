@@ -32,6 +32,14 @@ export class ConsolaController {
     return this.consola.whatsappDetalle();
   }
 
+  @ApiOperation({
+    summary: 'WhatsApp global: estado, desde cuándo, versión, envíos y tope del día, agente y registro de conexión',
+  })
+  @Get('whatsapp/global')
+  whatsappGlobal() {
+    return this.consola.whatsappGlobalDetalle();
+  }
+
   @ApiOperation({ summary: 'Casos que el agente pasó a una persona' })
   @ApiQuery({ name: 'estado', required: false, enum: ['abiertos', 'todos'], description: 'Por defecto, abiertos.' })
   @Get('casos')

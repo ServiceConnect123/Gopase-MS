@@ -196,7 +196,15 @@ test('respuesta a un caso: no vacía y máximo 2000 caracteres', () => {
 test('ajustes: valores por defecto, validación de tipos y rangos, PUT parcial', () => {
   assert.deepStrictEqual(R.normalizarAjustes(null), {
     alertaSinMensajesH: 24, alertaCaidasHora: 6, pedirMotivo: true, avisarAdmin: false, expiraModoAdminMin: 120,
+    agenteActivo: true, alertasWhatsapp: true,
   });
+  assert.strictEqual(R.normalizarAjustes({ agenteActivo: false }).agenteActivo, false);
+  assert.strictEqual(R.normalizarAjustes({ alertasWhatsapp: 'no' }).alertasWhatsapp, true);
+  const ag = R.validarAjustes({ agenteActivo: false, alertasWhatsapp: false }, R.AJUSTES_DEFAULT);
+  assert.strictEqual(ag.ok, true);
+  assert.strictEqual(ag.ajustes.agenteActivo, false);
+  assert.strictEqual(ag.ajustes.alertasWhatsapp, false);
+  assert.strictEqual(R.validarAjustes({ agenteActivo: 0 }, R.AJUSTES_DEFAULT).ok, false);
   assert.deepStrictEqual(R.normalizarAjustes({ alertaSinMensajesH: 12, alertaCaidasHora: '9', pedirMotivo: 'no', expiraModoAdminMin: 1 }), {
     ...R.AJUSTES_DEFAULT, alertaSinMensajesH: 12,
   });

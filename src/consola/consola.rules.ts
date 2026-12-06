@@ -383,6 +383,10 @@ export interface AjustesConsola {
   avisarAdmin: boolean;
   /** Minutos tras los que expira el modo administrador. */
   expiraModoAdminMin: number;
+  /** El agente IA responde en el número global (false = solo «quiero mis accesos»). */
+  agenteActivo: boolean;
+  /** Avisar al superadmin por WhatsApp cuando el número global falla (caídas, sin chats). */
+  alertasWhatsapp: boolean;
 }
 
 export const AJUSTES_DEFAULT: AjustesConsola = {
@@ -391,7 +395,12 @@ export const AJUSTES_DEFAULT: AjustesConsola = {
   pedirMotivo: true,
   avisarAdmin: false,
   expiraModoAdminMin: 120,
+  agenteActivo: true,
+  alertasWhatsapp: true,
 };
+
+/** Ajustes de sí/no. */
+const AJUSTES_BOOLEANOS = ['pedirMotivo', 'avisarAdmin', 'agenteActivo', 'alertasWhatsapp'] as const;
 
 /** Rangos válidos de los ajustes numéricos (enteros). */
 export const RANGOS_AJUSTES = {
@@ -410,8 +419,7 @@ export function normalizarAjustes(raw: any): AjustesConsola {
   for (const k of Object.keys(RANGOS_AJUSTES) as Array<keyof typeof RANGOS_AJUSTES>) {
     if (enteroEnRango(r[k], RANGOS_AJUSTES[k])) out[k] = r[k];
   }
-  if (typeof r.pedirMotivo === 'boolean') out.pedirMotivo = r.pedirMotivo;
-  if (typeof r.avisarAdmin === 'boolean') out.avisarAdmin = r.avisarAdmin;
+  for (const k of AJUSTES_BOOLEANOS) if (typeof r[k] === 'boolean') out[k] = r[k];
   return out;
 }
 
@@ -431,7 +439,7 @@ export function validarAjustes(body: any, actuales: AjustesConsola): { ok: true;
     if (!enteroEnRango(body[k], RANGOS_AJUSTES[k])) return { ok: false, motivo: `${k} debe ser un entero entre ${min} y ${max}.` };
     out[k] = body[k];
   }
-  for (const k of ['pedirMotivo', 'avisarAdmin'] as const) {
+  for (const k of AJUSTES_BOOLEANOS) {
     if (body[k] === undefined) continue;
     if (typeof body[k] !== 'boolean') return { ok: false, motivo: `${k} debe ser true o false.` };
     out[k] = body[k];

@@ -28,6 +28,10 @@ import { montoPorCiclo } from '../plans/pricing';
 import { AppConfigService } from './app-config.service';
 import { FirebaseService } from '../firebase/firebase.service';
 import { firmaWebhookValida, refKey, transaccionCorresponde } from './epayco-rules';
+import { estadoPasarela, EstadoPasarela } from './pasarela-estado.rules';
+
+/** Última notificación de ePayco recibida (para la consola). */
+const ULTIMO_WEBHOOK_RTDB = 'consola/epayco/ultimoWebhook';
 
 /** Referencias de ePayco ya usadas (global): una referencia activa UNA factura. */
 const REFS_USADAS = 'mirror/billing_epayco_refs';
@@ -302,6 +306,55 @@ export class EpaycoService {
    * x_response llega con mayúscula inicial: "Aceptada" | "Rechazada" | "Pendiente" | "Fallida".
    */
   async handleWebhook(body: Record<string, any>): Promise<{ success: boolean; message?: string }> {
+    let r: { success: boolean; message?: string };
+    try {
+      r = await this.procesarWebhook(body);
+    } catch (e: any) {
+      r = { success: false, message: e?.message };
+    }
+    // Para la consola: cuándo llegó la última notificación y cómo terminó.
+    if (this.firebase.isEnabled()) {
+      this.firebase.db().ref(ULTIMO_WEBHOOK_RTDB)
+        .set({ ts: Date.now(), resultado: r.success ? 'ok' : 'rechazado' })
+        .catch(() => undefined);
+    }
+    return r;
+  }
+
+  /** Estado de la pasarela para la consola del superadmin (sin llaves). */
+  async estadoPasarela(): Promise<EstadoPasarela & { configurada: boolean; test: boolean }> {
+    const [facturas, ultimo, cfg] = await Promise.all([
+      this.billing.list().catch(() => [] as any[]),
+      this.firebase.isEnabled()
+        ? this.firebase.db().ref(ULTIMO_WEBHOOK_RTDB).get().then((x) => x.val()).catch(() => null)
+        : Promise.resolve(null),
+      this.appConfig.getEpaycoConfig(),
+    ]);
+    return {
+      ...estadoPasarela(facturas, ultimo),
+      configurada: !!(cfg.publicKey && cfg.privateKey),
+      test: cfg.test,
+    };
+  }
+
+  /**
+   * Prueba las llaves contra ePayco (inicia sesión en su API; no cobra nada).
+   * Devuelve el motivo en palabras simples si falla.
+   */
+  async probarConexion(): Promise<{ ok: boolean; motivo?: string }> {
+    if (!(await this.isConfigured())) return { ok: false, motivo: 'Faltan la llave pública o la privada.' };
+    try {
+      await this.getApifyToken();
+      return { ok: true };
+    } catch (e: any) {
+      const m = String(e?.message || '');
+      this.logger.warn(`[epayco] Prueba de conexión falló: ${m.slice(0, 200)}`);
+      if (/\((401|403)\)/.test(m)) return { ok: false, motivo: 'ePayco no aceptó las llaves. Revisa la pública y la privada.' };
+      return { ok: false, motivo: 'No se pudo conectar con ePayco. Intenta de nuevo en un momento.' };
+    }
+  }
+
+  private async procesarWebhook(body: Record<string, any>): Promise<{ success: boolean; message?: string }> {
     // Log completo para diagnóstico (sin la private key).
     this.logger.log(`[epayco] webhook body: ${JSON.stringify(body).slice(0, 600)}`);
 

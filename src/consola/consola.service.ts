@@ -121,6 +121,25 @@ export class ConsolaService {
     };
   }
 
+  /** Pantalla del WhatsApp global: estado, salud, agente y registro de conexión. */
+  async whatsappGlobalDetalle() {
+    const [base, ajustes, eventos] = await Promise.all([
+      this.whatsappGlobal(),
+      this.ajustes(),
+      this.whatsapp.eventosDelGlobal().catch(() => []),
+    ]);
+    const d = this.whatsapp.detalleGlobal();
+    return {
+      ...base,
+      conectadoDesde: d.conectadoDesde,
+      version: d.version,
+      topeDia: d.topeDia,
+      esperandoQr: d.esperandoQr,
+      agenteActivo: ajustes.agenteActivo,
+      eventos: eventos.slice(0, 30),
+    };
+  }
+
   private async entregasDeHoy() {
     return this.whatsapp.listarEntregas(fechaBucket(Date.now())).catch(() => []);
   }

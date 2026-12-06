@@ -29,6 +29,7 @@ import {
 import { Entrega, SentMessageStore } from './sent-message.store';
 import { SessionLock } from './session-lock';
 import { parseWaVersion, resolverWaVersion, WaVersion } from './wa-version';
+import { agregarEvento, EventoGlobal, normalizarEventos, textoEvento, tipoCierre, TipoEventoGlobal } from './eventos-global.rules';
 import { TemporalesPorChat, expiracionDe } from './temporales';
 import { CanalWsp, sesionesCandidatas } from './remitente.rules';
 import {
@@ -55,6 +56,8 @@ import { parsearMensajeLibre } from '../pagos-whatsapp/pagos-wsp.parser';
 
 /** Última versión de WhatsApp Web que funcionó (la usa una instancia nueva si no puede consultarla). */
 const WA_VERSION_RTDB = 'config/wa_version';
+/** Registro de conexión del número global (consola del superadmin). */
+const EVENTOS_GLOBAL_RTDB = 'consola/wsp_global/eventos';
 /** Respaldo si tampoco hay una guardada: vigente el 6-dic-2026 (la del paquete da 405). */
 const WA_VERSION_RESPALDO: WaVersion = [2, 3000, 1057620564];
 
@@ -252,6 +255,12 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
   /** Salud del número global: último chat privado recibido y caídas recientes (ver `saludGlobal`). */
   private ultimoPrivadoGlobal = Date.now();
   private caidasGlobal: number[] = [];
+  /** Desde cuándo está conectado el número global (0 = no conectado). */
+  private conectadoDesdeGlobal = 0;
+  /** Registro de conexión del número global, más reciente primero. */
+  private eventosGlobal: EventoGlobal[] = [];
+  private eventosGlobalCargados = false;
+  private eventosGlobalTimer: NodeJS.Timeout | null = null;
 
   /** Fotos sin #pago recientes (solo referencia, en memoria, 5 min) por si el #pago llega aparte. */
   /** Comprobantes sin pie que esperan el texto del remitente (unidad, mes). */
@@ -983,6 +992,7 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
       }
 
       if (qr) {
+        if (session.key === WhatsappService.DEFAULT_KEY && !session.currentQr) this.registrarEventoGlobal('esperando_qr');
         session.currentQr = qr;
         this.logger.warn(
           `[${session.key}] Escanea este QR con WhatsApp para vincular el número emisor:`,
@@ -1001,6 +1011,10 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
         session.usePairing = false;
         session.pairingPhone = null;
         this.logger.log(`[${session.key}] Conexión con WhatsApp establecida.`);
+        if (session.key === WhatsappService.DEFAULT_KEY) {
+          this.conectadoDesdeGlobal = Date.now();
+          this.registrarEventoGlobal('conectado');
+        }
       }
 
       if (connection === 'close') {
@@ -1008,6 +1022,11 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
         if (session.key === WhatsappService.DEFAULT_KEY) {
           const t = Date.now();
           this.caidasGlobal = [...this.caidasGlobal.filter((x) => t - x <= 3_600_000), t];
+          this.conectadoDesdeGlobal = 0;
+          if (!session.stopped && !this.shuttingDown) {
+            const code = (lastDisconnect?.error as Boom)?.output?.statusCode;
+            this.registrarEventoGlobal(tipoCierre(code), textoEvento(tipoCierre(code), code));
+          }
         }
         // Sesión apagada a propósito (unlink / restauración no vinculada) o
         // proceso apagándose: no reconectar.
@@ -1159,6 +1178,54 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     const s = this.sessions.get(WhatsappService.DEFAULT_KEY);
     const id = String((s?.sock as any)?.user?.id || '');
     return id.split('@')[0].split(':')[0].replace(/\D/g, '');
+  }
+
+  /**
+   * Detalle del número global para su pantalla en la consola: desde cuándo está
+   * conectado, versión de WhatsApp Web en uso, tope de envíos del día y si
+   * está esperando que se escanee el QR.
+   */
+  detalleGlobal(): { conectadoDesde: number | null; version: string | null; topeDia: number; esperandoQr: boolean } {
+    const s = this.sessions.get(WhatsappService.DEFAULT_KEY);
+    const conectado = !!(s && s.ready && s.sock);
+    return {
+      conectadoDesde: conectado && this.conectadoDesdeGlobal > 0 ? this.conectadoDesdeGlobal : null,
+      version: this.waVersionCache ? this.waVersionCache.version.join('.') : null,
+      topeDia: this.limitesDe(WhatsappService.DEFAULT_KEY).topeDia,
+      esperandoQr: !!(s && !s.ready && (s.currentQr || s.pairingCode)),
+    };
+  }
+
+  /** Registro de conexión del número global (más reciente primero). */
+  async eventosDelGlobal(): Promise<EventoGlobal[]> {
+    await this.cargarEventosGlobal();
+    return this.eventosGlobal.slice();
+  }
+
+  private async cargarEventosGlobal(): Promise<void> {
+    if (this.eventosGlobalCargados || !this.firebase.isEnabled()) return;
+    try {
+      const raw = (await this.firebase.db().ref(EVENTOS_GLOBAL_RTDB).get()).val();
+      // Lo de este proceso (más nuevo) va primero; se completa con lo guardado.
+      const guardados = normalizarEventos(raw).filter((e) => !this.eventosGlobal.some((x) => x.ts === e.ts && x.tipo === e.tipo));
+      this.eventosGlobal = [...this.eventosGlobal, ...guardados].sort((a, b) => b.ts - a.ts).slice(0, 50);
+      this.eventosGlobalCargados = true;
+    } catch {
+      /* se reintenta en la próxima lectura */
+    }
+  }
+
+  /** Anota un evento del número global y lo guarda en RTDB (agrupado, sin bloquear). */
+  private registrarEventoGlobal(tipo: TipoEventoGlobal, detalle?: string): void {
+    this.eventosGlobal = agregarEvento(this.eventosGlobal, { ts: Date.now(), tipo, detalle: detalle || textoEvento(tipo) });
+    if (!this.firebase.isEnabled() || this.eventosGlobalTimer) return;
+    this.eventosGlobalTimer = setTimeout(() => {
+      this.eventosGlobalTimer = null;
+      this.cargarEventosGlobal()
+        .then(() => this.firebase.db().ref(EVENTOS_GLOBAL_RTDB).set(this.eventosGlobal))
+        .catch((e) => this.logger.warn(`No se pudo guardar el registro del número global: ${e?.message}`));
+    }, 2_000);
+    this.eventosGlobalTimer.unref?.();
   }
 
   /**
@@ -1597,6 +1664,10 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     this.logger.warn(
       `[${key}] Relogin solicitado: cerrando sesión y limpiando credenciales...`,
     );
+    if (key === WhatsappService.DEFAULT_KEY) {
+      this.conectadoDesdeGlobal = 0;
+      this.registrarEventoGlobal('reiniciado');
+    }
     session.stopped = false;
     session.autoRestore = false;
     session.ready = false;
@@ -1653,6 +1724,10 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     }
 
     this.logger.warn(`[${key}] Desvinculación solicitada: cerrando y apagando sesión.`);
+    if (key === WhatsappService.DEFAULT_KEY) {
+      this.conectadoDesdeGlobal = 0;
+      this.registrarEventoGlobal('desvinculado');
+    }
     // Antes de cerrar: evita que el handler de cierre del socket reconecte.
     session.stopped = true;
     session.ready = false;

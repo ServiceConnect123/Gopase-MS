@@ -112,12 +112,27 @@ export class AgenteService implements OnModuleInit, OnModuleDestroy {
     });
     this.estadoSalud = r.estado;
     if (!r.avisos.length) return;
+    if (consola && consola.alertasWhatsapp === false) {
+      for (const aviso of r.avisos) this.logger.warn(`[agente] Alerta de salud (no se envía: alertas apagadas en la consola): ${aviso.split('\n')[1] || aviso}`);
+      return;
+    }
     const destinos = await this.telefonosSuperAdmin().catch(() => [] as string[]);
     for (const aviso of r.avisos) {
       this.logger.warn(`[agente] Alerta de salud del número global: ${aviso.split('\n')[1] || aviso}`);
       for (const tel of destinos) await this.whatsapp.sendMessage(tel, aviso, null, 'gopase').catch(() => false);
     }
     if (!destinos.length) this.logger.warn('[agente] No hay teléfono de superadmin para la alerta de salud.');
+  }
+
+  private encendidoCache: { v: boolean; at: number } | null = null;
+  /** ¿El superadmin dejó el agente encendido en la consola? (config/consola.agenteActivo, 30 s de caché). */
+  private async agenteEncendido(): Promise<boolean> {
+    const ahora = Date.now();
+    if (this.encendidoCache && ahora - this.encendidoCache.at < 30_000) return this.encendidoCache.v;
+    const v = await this.firebase.db().ref('config/consola/agenteActivo').get().then((x) => x.val()).catch(() => null);
+    const encendido = v !== false;
+    this.encendidoCache = { v: encendido, at: ahora };
+    return encendido;
   }
 
   private chatKey(jid: string) {
@@ -151,6 +166,11 @@ export class AgenteService implements OnModuleInit, OnModuleDestroy {
       const lim = this.limitador.registrar(this.chatKey(m.chatJid));
       if (lim === 'silencio') return;
       await this.accesos.atenderPedido(m, usuarios);
+      return;
+    }
+    // Agente apagado desde la consola: solo se atiende «quiero mis accesos» (arriba).
+    if (!(await this.agenteEncendido())) {
+      this.logger.log('[agente] Apagado desde la consola: no se responde.');
       return;
     }
     const usuario = usuarioPorTelefono(usuarios, m.telefono);
