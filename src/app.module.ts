@@ -34,6 +34,7 @@ import { TagsModule } from './tags/tags.module';
 import { OnboardingModule } from './onboarding/onboarding.module';
 import { MinutasModule } from './minutas/minutas.module';
 import { CuotaModule } from './cuota/cuota.module';
+import { ConsolaModule } from './consola/consola.module';
 import { APP_INTERCEPTOR, APP_GUARD, APP_FILTER } from '@nestjs/core';
 import { SentryModule } from '@sentry/nestjs/setup';
 import { AllErrorsSentryFilter } from './activity-audit/adapters/sentry/all-errors-sentry.filter';
@@ -130,6 +131,8 @@ import { auditEnv } from './common/app-env';
     TagsModule,
     OnboardingModule,
     MinutasModule,
+    // Consola del superadmin (solo superAdmin).
+    ConsolaModule,
     // Necesario para que ConjuntoMembershipGuard (APP_GUARD) inyecte FirebaseService.
     FirebaseModule,
   ],
