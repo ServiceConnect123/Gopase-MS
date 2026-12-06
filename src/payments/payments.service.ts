@@ -28,6 +28,7 @@ import { ReportsService } from '../reports/reports.service';
 import { FundsService, DEFAULT_FUND_NAME } from '../funds/funds.service';
 import { ReceiptData } from '../notifications/receipt-image.generator';
 import { frontendUrl } from '../common/app-env';
+import { claveDuplicado } from './duplicados.rules';
 import { etiquetaMes, mesAnioDeConcepto, MovimientoHistorial, moverConcepto, pagoQueOcupa } from './mover-mes.rules';
 
 /**
@@ -112,12 +113,14 @@ export interface Debtor {
   username: string;
 }
 
-/** Grupo de pagos repetidos (mismo usuario + mes + año). */
+/** Grupo de pagos repetidos (mismo usuario + mes + año + tipo de recaudo). */
 export interface DuplicateGroup {
   usuario: string;
   nombre: string;
   mes: string;
   anio: string;
+  /** Tipo de recaudo del grupo (Administración, recaudo extra...). */
+  fondo: string;
   count: number;
   /** Suma de los pagos "de más" (todos menos uno). */
   montoExtra: number;
@@ -934,17 +937,16 @@ export class PaymentsService {
 
     const nombrePorUsuario = new Map(usuarios.map((u) => [u.usuario, u.nombre || u.usuario]));
 
-    // Agrupa por usuario + mes (del concepto) + año (del concepto).
+    // Agrupa por usuario + mes y año (del concepto) + tipo de recaudo:
+    // Administración y un recaudo extra del mismo mes no son un duplicado.
     const grupos = new Map<string, Pago[]>();
+    const partes = new Map<string, ReturnType<typeof claveDuplicado>>();
     for (const p of pagos) {
-      const concepto = String(p.concepto || '').toLowerCase();
-      const anio = (concepto.match(/\b(20\d{2})\b/) || [])[1] || '?';
-      const mesIdx = MONTHS.findIndex((m) => concepto.includes(m.toLowerCase()));
-      const mes = mesIdx >= 0 ? MONTHS[mesIdx] : '(sin mes)';
-      const key = `${p.usuario}||${mes}||${anio}`;
-      const arr = grupos.get(key) || [];
+      const c = claveDuplicado(p as any);
+      const arr = grupos.get(c.key) || [];
       arr.push(p);
-      grupos.set(key, arr);
+      grupos.set(c.key, arr);
+      partes.set(c.key, c);
     }
 
     const result: DuplicateGroup[] = [];
@@ -952,7 +954,7 @@ export class PaymentsService {
       // Solo cuentan como "duplicado activo" los pagos NO validados por el admin.
       const noValidados = arr.filter((p) => (p as any).dupOk !== true);
       if (noValidados.length < 2) continue;
-      const [usuario, mes, anio] = key.split('||');
+      const { usuario, mes, anio, fondo } = partes.get(key)!;
       const valores = arr.map((x) => parseFloat(String(x.valor)) || 0);
       const montoExtra = valores.reduce((s, v) => s + v, 0) - Math.max(...valores);
       result.push({
@@ -960,6 +962,7 @@ export class PaymentsService {
         nombre: nombrePorUsuario.get(usuario) || usuario,
         mes,
         anio,
+        fondo,
         count: arr.length,
         montoExtra,
         pagos: arr,
