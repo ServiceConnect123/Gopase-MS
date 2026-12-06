@@ -4,7 +4,8 @@ import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { fechaBucket } from '../whatsapp/sent-message.store';
 import { diaColombia } from '../whatsapp/envio-limites.rules';
 import { WSP_SESSION_ROOT, safeNodeKey } from '../whatsapp/firebase-auth-state';
-import { contactoAdministracion, MAX_HISTORIAL, PAUSA_HUMANO_MS, rolDe, Turno } from '../agente/agente.rules';
+import { estadoRecepcion } from '../whatsapp/eventos-global.rules';
+import { contactoAdministracion, MAX_HISTORIAL, msDeDiaEntre, PAUSA_HUMANO_MS, rolDe, Turno } from '../agente/agente.rules';
 import { ActivityLogger } from '../activity-audit/core/activity-logger';
 import { SessionTracker } from '../activity-audit/core/session-tracker';
 import type { ErrorIssueSource } from '../activity-audit/core/ports';
@@ -129,8 +130,19 @@ export class ConsolaService {
       this.whatsapp.eventosDelGlobal().catch(() => []),
     ]);
     const d = this.whatsapp.detalleGlobal();
+    const salud = this.whatsapp.saludGlobal();
+    const ahora = Date.now();
+    const msSinChatsDeDia = msDeDiaEntre(salud.ultimoPrivado, ahora);
     return {
       ...base,
+      fallosDescifradoHora: salud.fallosDescifrado.length,
+      horasDeDiaSinChats: Math.round((msSinChatsDeDia / 3_600_000) * 10) / 10,
+      recepcion: estadoRecepcion({
+        conectado: base.conectado,
+        msSinChatsDeDia,
+        umbralMsDia: ajustes.alertaSinMensajesH * 3_600_000,
+        fallosUltimaHora: salud.fallosDescifrado.length,
+      }),
       conectadoDesde: d.conectadoDesde,
       version: d.version,
       topeDia: d.topeDia,

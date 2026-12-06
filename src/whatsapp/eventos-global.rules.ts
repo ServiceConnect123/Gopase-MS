@@ -11,7 +11,8 @@ export type TipoEventoGlobal =
   | 'cerrada_por_whatsapp'
   | 'esperando_qr'
   | 'desvinculado'
-  | 'reiniciado';
+  | 'reiniciado'
+  | 'no_descifra';
 
 export interface EventoGlobal {
   ts: number;
@@ -49,6 +50,8 @@ export function textoEvento(tipo: TipoEventoGlobal, statusCode?: number | null):
       return 'Desvinculado desde GoPase';
     case 'reiniciado':
       return 'Conexión reiniciada desde GoPase';
+    case 'no_descifra':
+      return 'Llegó un mensaje que no se pudo leer';
     default:
       return statusCode ? `Se cayó la conexión (${statusCode})` : 'Se cayó la conexión';
   }
@@ -70,7 +73,7 @@ export function agregarEvento(lista: EventoGlobal[], ev: EventoGlobal, max = MAX
 /** Lee el registro guardado en RTDB (lista u objeto) y lo deja ordenado y válido. */
 export function normalizarEventos(raw: unknown): EventoGlobal[] {
   const arr = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? Object.values(raw as object) : [];
-  const tipos = new Set<TipoEventoGlobal>(['conectado', 'caida', 'rechazo_version', 'cerrada_por_whatsapp', 'esperando_qr', 'desvinculado', 'reiniciado']);
+  const tipos = new Set<TipoEventoGlobal>(['conectado', 'caida', 'rechazo_version', 'cerrada_por_whatsapp', 'esperando_qr', 'desvinculado', 'reiniciado', 'no_descifra']);
   return (arr as any[])
     .filter((e) => e && Number.isFinite(Number(e.ts)) && tipos.has(e.tipo))
     .map((e) => ({
@@ -81,4 +84,24 @@ export function normalizarEventos(raw: unknown): EventoGlobal[] {
     }))
     .sort((a, b) => b.ts - a.ts)
     .slice(0, MAX_EVENTOS_GLOBAL);
+}
+
+export type EstadoRecepcion = 'ok' | 'sin_chats' | 'no_descifra' | 'desconocido';
+
+/**
+ * ¿El número global está recibiendo y leyendo mensajes? Para la consola.
+ *  - 'no_descifra': 3 o más chats sin poder leer en la última hora.
+ *  - 'sin_chats': ningún chat en `umbralMsDia` de horas de día.
+ *  - 'desconocido': desconectado (no aplica).
+ */
+export function estadoRecepcion(op: {
+  conectado: boolean;
+  msSinChatsDeDia: number;
+  umbralMsDia: number;
+  fallosUltimaHora: number;
+}): EstadoRecepcion {
+  if (!op.conectado) return 'desconocido';
+  if (op.fallosUltimaHora >= 3) return 'no_descifra';
+  if (op.umbralMsDia > 0 && op.msSinChatsDeDia >= op.umbralMsDia) return 'sin_chats';
+  return 'ok';
 }

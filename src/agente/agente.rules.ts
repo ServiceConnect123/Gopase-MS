@@ -316,6 +316,8 @@ export interface SaludGlobal {
   ultimoPrivado: number;
   /** Momentos (ms) en que se cayó la conexión. */
   caidas: number[];
+  /** Momentos (ms) en que llegó un chat privado que no se pudo descifrar. */
+  fallosDescifrado?: number[];
 }
 
 /** Lo que ya se avisó, para no repetir alertas. */
@@ -324,6 +326,8 @@ export interface EstadoAlertasSalud {
   sinMensajesDesde: number;
   /** Hasta cuándo no se repite el aviso de reconexiones. */
   silencioCaidasHasta: number;
+  /** Hasta cuándo no se repite el aviso de mensajes que no se pueden leer. */
+  silencioDescifradoHasta?: number;
 }
 
 export interface OpcionesSalud {
@@ -333,6 +337,37 @@ export interface OpcionesSalud {
   maxCaidasHora: number;
   /** Tiempo sin repetir el aviso de caídas. */
   silencioCaidasMs: number;
+  /**
+   * Contar solo las horas de día (7 a. m. a 9 p. m., hora de Colombia) para el
+   * aviso de "sin mensajes": de noche es normal que nadie escriba.
+   */
+  soloDeDia?: boolean;
+  /** Chats que no se pudieron descifrar en una hora para avisar (0 o sin valor = no avisar). */
+  maxFallosDescifradoHora?: number;
+}
+
+/** Horario de día para la vigilancia (hora de Colombia, UTC-5 fijo). */
+export const DIA_DESDE_H = 7;
+export const DIA_HASTA_H = 21;
+const COLOMBIA_OFFSET_MS = -5 * 3_600_000;
+
+/** Milisegundos entre `desde` y `hasta` que caen de día (7 a. m. a 9 p. m. en Colombia). */
+export function msDeDiaEntre(desde: number, hasta: number): number {
+  if (!(hasta > desde)) return 0;
+  let total = 0;
+  // Se recorre por días locales: inicio de cada día en Colombia.
+  const local = (t: number) => t + COLOMBIA_OFFSET_MS;
+  const DIA = 86_400_000;
+  let diaInicioLocal = Math.floor(local(desde) / DIA) * DIA;
+  while (diaInicioLocal - COLOMBIA_OFFSET_MS < hasta) {
+    const a = diaInicioLocal - COLOMBIA_OFFSET_MS + DIA_DESDE_H * 3_600_000;
+    const b = diaInicioLocal - COLOMBIA_OFFSET_MS + DIA_HASTA_H * 3_600_000;
+    const ini = Math.max(a, desde);
+    const fin = Math.min(b, hasta);
+    if (fin > ini) total += fin - ini;
+    diaInicioLocal += DIA;
+  }
+  return total;
 }
 
 export const ESTADO_SALUD_INICIAL: EstadoAlertasSalud = { sinMensajesDesde: 0, silencioCaidasHasta: 0 };
@@ -360,11 +395,12 @@ export function revisarSaludGlobal(
   // Llegó un mensaje después del aviso: se rearma.
   if (nuevo.sinMensajesDesde && s.ultimoPrivado > nuevo.sinMensajesDesde) nuevo.sinMensajesDesde = 0;
 
-  if (op.sinMensajesMs > 0 && s.conectado && !nuevo.sinMensajesDesde && ahora - s.ultimoPrivado >= op.sinMensajesMs) {
+  const sinMensajes = op.soloDeDia ? msDeDiaEntre(s.ultimoPrivado, ahora) : ahora - s.ultimoPrivado;
+  if (op.sinMensajesMs > 0 && s.conectado && !nuevo.sinMensajesDesde && sinMensajes >= op.sinMensajesMs) {
     nuevo.sinMensajesDesde = s.ultimoPrivado;
     avisos.push(
       `⚠️ *WhatsApp de GoPase*\n` +
-        `El número global está conectado, pero no ha recibido ningún chat privado en ${horas(ahora - s.ultimoPrivado)} h.\n\n` +
+        `El número global está conectado, pero no ha recibido ningún chat privado en ${horas(sinMensajes)} h${op.soloDeDia ? ' de día' : ''}.\n\n` +
         `Escríbele "Hola" desde otro número. Si el agente no responde, en el teléfono de GoPase ve a *Dispositivos vinculados*, ` +
         `elimina el del servidor y vuelve a vincular el número desde GoPase.`,
     );
@@ -378,6 +414,16 @@ export function revisarSaludGlobal(
         `La conexión del número global se cayó ${caidasHora} veces en la última hora.\n\n` +
         `Revisa que el teléfono de GoPase tenga internet y que en *Dispositivos vinculados* haya un solo dispositivo del servidor. ` +
         `Si sigue, vuelve a vincular el número desde GoPase.`,
+    );
+  }
+  const maxFallos = op.maxFallosDescifradoHora || 0;
+  const fallosHora = (s.fallosDescifrado || []).filter((t) => ahora - t <= 3_600_000).length;
+  if (maxFallos > 0 && fallosHora >= maxFallos && ahora >= (nuevo.silencioDescifradoHasta || 0)) {
+    nuevo.silencioDescifradoHasta = ahora + 3 * 3_600_000;
+    avisos.push(
+      `⚠️ *WhatsApp de GoPase*\n` +
+        `El número global no pudo leer ${fallosHora} mensajes en la última hora: el agente no los está respondiendo.\n\n` +
+        `Vuelve a vincular el número: en la consola, *WhatsApp global* → *Reiniciar conexión*, y escanea el QR desde el teléfono de GoPase.`,
     );
   }
   return { avisos, estado: nuevo };

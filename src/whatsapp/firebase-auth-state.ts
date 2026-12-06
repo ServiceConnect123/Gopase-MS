@@ -53,6 +53,15 @@ const MIGRATION_CHUNK = 300;
  * parte del peso. Si alguna llegara a necesitarse, Signal la renegocia.
  */
 const DROPPED_CATEGORIES = new Set(['sender-key', 'sender-key-memory']);
+/**
+ * Categorías que cambian con cada mensaje cifrado/descifrado (el "trinquete"
+ * de Signal y las pre-keys consumidas). Si se pierde el último cambio (el
+ * proceso muere dentro de la pausa de guardado), el siguiente mensaje de ese
+ * contacto ya no se puede descifrar. Se guardan sin pausa.
+ */
+export const CATEGORIAS_CRITICAS = new Set(['session', 'pre-key', 'identity-key']);
+/** Pausa de guardado para lo demás (agrupa ráfagas). */
+const PAUSA_GUARDADO_MS = 800;
 
 /** Sanea una clave para usarla como nodo de RTDB (no admite . # $ / [ ]). */
 export function safeNodeKey(raw: string): string {
@@ -176,6 +185,8 @@ export async function useFirebaseAuthState(
   let writing = false;
   let pending = false;
   let debounceTimer: NodeJS.Timeout | null = null;
+  /** Escritura en curso (para que `flush` la espere). */
+  let enCurso: Promise<void> | null = null;
 
   const doWrite = async (): Promise<void> => {
     if (writing) {
@@ -195,7 +206,9 @@ export async function useFirebaseAuthState(
     updates.v = FORMAT_VERSION;
     updates.updatedAt = new Date().toISOString();
     try {
-      await ref.update(updates);
+      const escritura = ref.update(updates);
+      enCurso = escritura.then(() => undefined, () => undefined);
+      await escritura;
     } catch (e: any) {
       logger.error(`Error guardando la sesión '${sessionKey}': ${e?.message}`);
       // Reencolar lo que no se pudo subir (sin pisar cambios más nuevos).
@@ -203,6 +216,7 @@ export async function useFirebaseAuthState(
       if (includesCreds) credsDirty = true;
     } finally {
       writing = false;
+      enCurso = null;
       if (pending) {
         pending = false;
         await doWrite();
@@ -210,21 +224,42 @@ export async function useFirebaseAuthState(
     }
   };
 
-  const scheduleWrite = (): void => {
+  let pendienteCritico = false;
+  const scheduleWrite = (critico = false): void => {
+    // Si ya hay un guardado inmediato en camino, no se pospone.
+    if (debounceTimer && pendienteCritico) return;
+    pendienteCritico = critico;
     if (debounceTimer) clearTimeout(debounceTimer);
-    // Agrupa ráfagas de cambios (p. ej. las pre-keys iniciales) en una escritura.
+    // Agrupa ráfagas de cambios (p. ej. las pre-keys iniciales) en una
+    // escritura. Lo crítico sale en el siguiente ciclo (0 ms): sigue agrupando
+    // lo que cambie en el mismo instante, pero no espera.
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
+      pendienteCritico = false;
       doWrite().catch((e) => logger.error(e));
-    }, 800);
+    }, critico ? 0 : PAUSA_GUARDADO_MS);
   };
 
+  /**
+   * Guarda TODO lo pendiente y espera a que termine, incluida una escritura que
+   * ya estuviera en curso (antes `flush` volvía sin esperarla: al apagar se
+   * liberaba el candado con la última llave aún sin subir).
+   */
   const flush = async (): Promise<void> => {
     if (debounceTimer) {
       clearTimeout(debounceTimer);
       debounceTimer = null;
+      pendienteCritico = false;
     }
-    await doWrite();
+    for (let i = 0; i < 5; i++) {
+      if (enCurso) await enCurso;
+      if (writing) {
+        await new Promise((r) => setTimeout(r, 20));
+        continue;
+      }
+      if (!credsDirty && Object.keys(dirty).length === 0) return;
+      await doWrite();
+    }
   };
 
   const clear = async (): Promise<void> => {
@@ -255,7 +290,9 @@ export async function useFirebaseAuthState(
           return data;
         },
         set: (data) => {
+          let critico = false;
           for (const category in data) {
+            if (CATEGORIAS_CRITICAS.has(category)) critico = true;
             if (!keys[category]) keys[category] = {};
             for (const id in data[category]) {
               const value = data[category][id];
@@ -269,7 +306,7 @@ export async function useFirebaseAuthState(
               }
             }
           }
-          scheduleWrite();
+          scheduleWrite(critico);
         },
       },
     },

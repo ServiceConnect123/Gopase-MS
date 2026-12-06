@@ -50,6 +50,9 @@ const numEnv = (v: unknown, def: number) => {
  * agente.rules.ts). Se desactiva con AGENTE_GOPASE=off. La IA usa
  * GOPASE_GEMINI_KEY si existe; si no, la clave de Gemini del conjunto del usuario.
  */
+/** Alertas de salud ya enviadas (para no repetirlas tras un deploy). */
+const ESTADO_SALUD_RTDB = 'consola/wsp_global/estadoAlertas';
+
 @Injectable()
 export class AgenteService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AgenteService.name);
@@ -102,14 +105,26 @@ export class AgenteService implements OnModuleInit, OnModuleDestroy {
       : null;
     const umbral = umbralesSalud(
       consola,
-      numEnv(process.env.AGENTE_ALERTA_SIN_MENSAJES_H, 24),
+      numEnv(process.env.AGENTE_ALERTA_SIN_MENSAJES_H, 3),
       numEnv(process.env.AGENTE_ALERTA_CAIDAS_HORA, 6),
     );
+    // Lo ya avisado sobrevive a los deploys: sin esto se repetía el aviso
+    // tras cada reinicio.
+    if (!this.estadoSaludCargado && this.firebase.isEnabled()) {
+      const g = await this.firebase.db().ref(ESTADO_SALUD_RTDB).get().then((x) => x.val()).catch(() => null);
+      if (g && typeof g === 'object') this.estadoSalud = { ...this.estadoSalud, ...g };
+      this.estadoSaludCargado = true;
+    }
     const r = revisarSaludGlobal(salud, this.estadoSalud, ahora, {
       sinMensajesMs: umbral.sinMensajesH * 3_600_000,
       maxCaidasHora: umbral.caidasHora,
       silencioCaidasMs: 3 * 3_600_000,
+      soloDeDia: true,
+      maxFallosDescifradoHora: 3,
     });
+    if (JSON.stringify(r.estado) !== JSON.stringify(this.estadoSalud) && this.firebase.isEnabled()) {
+      this.firebase.db().ref(ESTADO_SALUD_RTDB).set(r.estado).catch(() => undefined);
+    }
     this.estadoSalud = r.estado;
     if (!r.avisos.length) return;
     if (consola && consola.alertasWhatsapp === false) {
@@ -123,6 +138,8 @@ export class AgenteService implements OnModuleInit, OnModuleDestroy {
     }
     if (!destinos.length) this.logger.warn('[agente] No hay teléfono de superadmin para la alerta de salud.');
   }
+
+  private estadoSaludCargado = false;
 
   private encendidoCache: { v: boolean; at: number } | null = null;
   /** ¿El superadmin dejó el agente encendido en la consola? (config/consola.agenteActivo, 30 s de caché). */

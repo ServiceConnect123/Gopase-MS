@@ -10,6 +10,7 @@
  * - Nunca se devuelven teléfonos completos de residentes: solo los últimos 4 dígitos.
  */
 import { cobroDeConjunto, baseDeCobro } from '../billing/subscription-dates';
+import { msDeDiaEntre } from '../agente/agente.rules';
 
 const norm = (s: unknown) => String(s ?? '').trim().toLowerCase();
 
@@ -191,10 +192,11 @@ export function armarAlertas(op: {
       conjunto: null, ruta: RUTAS.whatsapp,
     });
   } else if (op.ajustes.alertaSinMensajesH > 0 && g.ultimoPrivado != null) {
-    const h = Math.floor((op.ahora - g.ultimoPrivado) / 3_600_000);
+    // Solo cuentan las horas de día: de noche es normal que nadie escriba.
+    const h = Math.floor(msDeDiaEntre(g.ultimoPrivado, op.ahora) / 3_600_000);
     if (h >= op.ajustes.alertaSinMensajesH) {
       out.push({
-        tipo: 'whatsapp', nivel: 'media', titulo: `Sin chats privados hace ${horasTxt(h)}`,
+        tipo: 'whatsapp', nivel: 'media', titulo: `Sin chats privados en ${horasTxt(h)} de día`,
         detalle: 'El número global está conectado pero no recibe mensajes privados. Escríbele desde otro número para comprobar que el agente responde.',
         conjunto: null, ruta: RUTAS.whatsapp,
       });
@@ -373,7 +375,7 @@ export function validarRespuesta(texto: unknown): { ok: true; texto: string } | 
 // ---------------------------------------------------------------------------
 
 export interface AjustesConsola {
-  /** Horas sin chats privados en el número global para avisar (0 = no avisar). */
+  /** Horas DE DÍA (7 a. m. a 9 p. m.) sin chats privados en el número global para avisar (0 = no avisar). */
   alertaSinMensajesH: number;
   /** Caídas del número global en una hora para avisar (0 = no avisar). */
   alertaCaidasHora: number;
@@ -390,7 +392,7 @@ export interface AjustesConsola {
 }
 
 export const AJUSTES_DEFAULT: AjustesConsola = {
-  alertaSinMensajesH: 24,
+  alertaSinMensajesH: 3,
   alertaCaidasHora: 6,
   pedirMotivo: true,
   avisarAdmin: false,

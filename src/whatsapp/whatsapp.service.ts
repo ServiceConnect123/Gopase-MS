@@ -58,6 +58,8 @@ import { parsearMensajeLibre } from '../pagos-whatsapp/pagos-wsp.parser';
 const WA_VERSION_RTDB = 'config/wa_version';
 /** Registro de conexión del número global (consola del superadmin). */
 const EVENTOS_GLOBAL_RTDB = 'consola/wsp_global/eventos';
+/** Último chat privado recibido por el número global (sobrevive a los deploys). */
+const ULTIMO_PRIVADO_RTDB = 'consola/wsp_global/ultimoPrivado';
 /** Respaldo si tampoco hay una guardada: vigente el 6-dic-2026 (la del paquete da 405). */
 const WA_VERSION_RESPALDO: WaVersion = [2, 3000, 1057620564];
 
@@ -255,6 +257,8 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
   /** Salud del número global: último chat privado recibido y caídas recientes (ver `saludGlobal`). */
   private ultimoPrivadoGlobal = Date.now();
   private caidasGlobal: number[] = [];
+  /** Chats privados al número global que no se pudieron descifrar (ms). */
+  private fallosDescifradoGlobal: number[] = [];
   /** Desde cuándo está conectado el número global (0 = no conectado). */
   private conectadoDesdeGlobal = 0;
   /** Registro de conexión del número global, más reciente primero. */
@@ -442,6 +446,18 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleInit() {
+    // Apagado propio ante SIGTERM/SIGINT (deploys de Render): no depende de que
+    // el resto de la app termine su cierre. Antes el cierre de Nest nunca
+    // llegaba a este servicio: la instancia vieja seguía conectada ~3 min, la
+    // mataban sin guardar las llaves de cifrado y la nueva esperaba el candado.
+    const alApagar = (senal: string) => {
+      this.logger.warn(`Señal ${senal}: se cierran las sesiones de WhatsApp.`);
+      void this.apagarSesiones();
+    };
+    process.once('SIGTERM', () => alApagar('SIGTERM'));
+    process.once('SIGINT', () => alApagar('SIGINT'));
+    this.cargarUltimoPrivado().catch(() => undefined);
+
     // Arranca la sesión por defecto (retrocompatibilidad con el número global).
     // Las sesiones por conjunto se crean on-demand cuando el admin pide su QR
     // o cuando se intenta notificar a ese conjunto.
@@ -570,30 +586,71 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
    * para que la instancia nueva cargue llaves al día y conecte enseguida.
    */
   async onModuleDestroy() {
+    await this.apagarSesiones();
+  }
+
+  private apagado: Promise<void> | null = null;
+  /** Tope del apagado: Render mata el proceso a los ~30 s del SIGTERM. */
+  static readonly APAGADO_MAX_MS = 10_000;
+
+  /**
+   * Cierra todas las sesiones en orden seguro, una sola vez:
+   *   1. deja de procesar mensajes entrantes (ya no cambian las llaves),
+   *   2. cierra el socket sin reconectar,
+   *   3. guarda las llaves de cifrado pendientes,
+   *   4. libera el candado para que la instancia nueva conecte en segundos.
+   * Con tope de APAGADO_MAX_MS para no quedar colgado.
+   */
+  apagarSesiones(): Promise<void> {
+    if (this.apagado) return this.apagado;
     this.shuttingDown = true;
     if (this.revisionTimer) clearInterval(this.revisionTimer);
     if (this.lockTimer) clearInterval(this.lockTimer);
-    await this.store.flush().catch(() => undefined);
-    for (const session of this.sessions.values()) {
+    const inicio = Date.now();
+    const cerrar = async (session: WhatsappSession) => {
       if (session.lockTimer) clearTimeout(session.lockTimer);
       session.ready = false;
+      const sock: any = session.sock;
       try {
-        await session.flushSession?.();
+        // Ningún mensaje, recibo ni notificación más: así las llaves ya no
+        // cambian mientras se guardan.
+        const ws = sock?.ws;
+        for (const ev of (ws?.eventNames?.() || []) as Array<string | symbol>) {
+          if (typeof ev === 'string' && ev.startsWith('CB:')) ws.removeAllListeners(ev);
+        }
+        sock?.ev?.removeAllListeners('connection.update');
       } catch {
-        // no-op
+        /* no-op */
       }
       try {
-        session.sock?.ev.removeAllListeners('connection.update');
-        await session.sock?.end(undefined);
+        await sock?.end(undefined);
       } catch {
-        // no-op
+        /* no-op */
+      }
+      try {
+        await session.flushSession?.();
+      } catch (e: any) {
+        this.logger.error(`[${session.key}] No se pudieron guardar las llaves al apagar: ${e?.message}`);
       }
       if (session.lockHeld) {
         session.lockHeld = false;
-        await this.lock.release(session.sessionKey);
+        await this.lock.release(session.sessionKey).catch(() => undefined);
       }
-    }
-    this.logger.log('WhatsApp: sesiones guardadas y candados liberados.');
+    };
+    const trabajo = (async () => {
+      await Promise.all([...this.sessions.values()].map((x) => cerrar(x)));
+      await this.store.flush().catch(() => undefined);
+    })();
+    const tope = new Promise<'tope'>((r) => {
+      const t = setTimeout(() => r('tope'), WhatsappService.APAGADO_MAX_MS);
+      t.unref?.();
+    });
+    this.apagado = Promise.race([trabajo.then(() => 'ok' as const), tope]).then((r) => {
+      const ms = Date.now() - inicio;
+      if (r === 'tope') this.logger.error(`WhatsApp: el apagado superó ${WhatsappService.APAGADO_MAX_MS / 1000} s; puede quedar algo sin guardar.`);
+      else this.logger.log(`WhatsApp: sesiones guardadas y candados liberados (${ms} ms).`);
+    });
+    return this.apagado;
   }
 
   // ---------------------------------------------------------------------------
@@ -902,9 +959,11 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
         }
         if (session.key === WhatsappService.DEFAULT_KEY && this.esChatPrivado(msg.key?.remoteJid)) {
           if (!msg.key?.fromMe && msg.message && this.manejadorAgente) {
+            this.descifradoTarde(String(msg.key?.id || ''));
             this.entregarAgente(msg).catch((e) => this.logger.warn(`[agente] Mensaje no procesado: ${e?.message}`));
           } else if (!msg.key?.fromMe && !msg.message && this.manejadorAgente) {
             this.logger.warn(`[agente] Mensaje privado que no se pudo descifrar (stub ${msg.messageStubType ?? '?'}).`);
+            this.anotarFalloDescifrado(String(msg.key?.id || ''));
           }
         }
         // Solo los mensajes PROPIOS: getMessage() los pide para reenviar la
@@ -1165,13 +1224,14 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
    * Salud del número global para las alertas del agente: si está conectado,
    * cuándo llegó el último chat privado y cuándo se cayó la conexión (última hora).
    */
-  saludGlobal(): { conectado: boolean; ultimoPrivado: number; caidas: number[] } {
+  saludGlobal(): { conectado: boolean; ultimoPrivado: number; caidas: number[]; fallosDescifrado: number[] } {
     const s = this.sessions.get(WhatsappService.DEFAULT_KEY);
     const t = Date.now();
     return {
       conectado: !!(s && s.ready && s.sock),
       ultimoPrivado: this.ultimoPrivadoGlobal,
       caidas: this.caidasGlobal.filter((x) => t - x <= 3_600_000),
+      fallosDescifrado: this.fallosDescifradoGlobal.filter((x) => t - x <= 3_600_000),
     };
   }
 
@@ -1196,6 +1256,55 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
       topeDia: this.limitesDe(WhatsappService.DEFAULT_KEY).topeDia,
       esperandoQr: !!(s && !s.ready && (s.currentQr || s.pairingCode)),
     };
+  }
+
+  /** Fallos de descifrado en espera: Baileys pide reenviar y puede llegar bien después. */
+  private readonly fallosEnEspera = new Map<string, NodeJS.Timeout>();
+  static readonly ESPERA_REINTENTO_MS = 60_000;
+
+  /** Un chat al global no se pudo leer: cuenta como fallo si el reintento no llega en 60 s. */
+  private anotarFalloDescifrado(id: string): void {
+    if (id && this.fallosEnEspera.has(id)) return;
+    const t = setTimeout(() => {
+      if (id) this.fallosEnEspera.delete(id);
+      const ahora = Date.now();
+      this.fallosDescifradoGlobal = [...this.fallosDescifradoGlobal.filter((x) => ahora - x <= 6 * 3_600_000), ahora];
+      this.registrarEventoGlobal('no_descifra');
+    }, WhatsappService.ESPERA_REINTENTO_MS);
+    t.unref?.();
+    if (id) this.fallosEnEspera.set(id, t);
+  }
+
+  /** El reintento llegó y se pudo leer: no era un fallo. */
+  private descifradoTarde(id: string): void {
+    const t = id ? this.fallosEnEspera.get(id) : undefined;
+    if (!t) return;
+    clearTimeout(t);
+    this.fallosEnEspera.delete(id);
+    this.logger.log('[agente] Un mensaje que no se pudo leer llegó bien en el reintento.');
+  }
+
+  private ultimoPrivadoGuardado = 0;
+  /** Guarda (máx. 1 vez por minuto) cuándo llegó el último chat privado. */
+  private guardarUltimoPrivado(): void {
+    if (!this.firebase.isEnabled() || this.ultimoPrivadoGlobal - this.ultimoPrivadoGuardado < 60_000) return;
+    this.ultimoPrivadoGuardado = this.ultimoPrivadoGlobal;
+    this.firebase.db().ref(ULTIMO_PRIVADO_RTDB).set(this.ultimoPrivadoGlobal).catch(() => undefined);
+  }
+
+  /**
+   * Al arrancar, retoma cuándo llegó el último chat privado. Sin esto cada
+   * deploy reiniciaba el reloj de "sin mensajes" y la alerta nunca saltaba.
+   */
+  private async cargarUltimoPrivado(): Promise<void> {
+    if (!this.firebase.isEnabled()) return;
+    const alArrancar = this.ultimoPrivadoGlobal;
+    const v = Number(await this.firebase.db().ref(ULTIMO_PRIVADO_RTDB).get().then((x) => x.val()).catch(() => null));
+    // Si mientras tanto llegó un chat, manda ese (es más nuevo).
+    if (this.ultimoPrivadoGlobal === alArrancar && Number.isFinite(v) && v > 0 && v < alArrancar) {
+      this.ultimoPrivadoGlobal = v;
+      this.ultimoPrivadoGuardado = v;
+    }
   }
 
   /** Registro de conexión del número global (más reciente primero). */
@@ -1347,6 +1456,7 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     }
     if (agente && !isJidGroup(from)) {
       this.ultimoPrivadoGlobal = Date.now();
+      this.guardarUltimoPrivado();
       this.logger.log(`[agente] Mensaje privado entrante al número global (${from.endsWith('@lid') ? 'lid' : 'pn'}${a.type ? `, ${a.type}` : ''}): se lee.`);
     }
     if (this.colasLectura.get(session.key)?.nodos.length) return 'encolar'; // respeta el orden

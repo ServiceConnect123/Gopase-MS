@@ -64,3 +64,54 @@ test('estado de la pasarela: último pago, conjuntos que la usan y último webho
   const vacio = P.estadoPasarela([], null, ahora);
   assert.deepStrictEqual(vacio, { ultimoPago: null, conjuntosUsan: 0, pagos30d: 0, ultimoWebhook: null });
 });
+
+const A = require(path.join(dist, 'agente/agente.rules.js'));
+const H = 3_600_000;
+
+test('horas de día entre dos momentos (7 a. m. a 9 p. m., Colombia)', () => {
+  // 6 dic 2026, 12:00 UTC = 7:00 a. m. en Colombia.
+  const sieteAm = Date.UTC(2026, 11, 6, 12);
+  assert.strictEqual(A.msDeDiaEntre(sieteAm, sieteAm + 3 * H), 3 * H);
+  // De 8 p. m. a 9 a. m. del día siguiente: 1 h + 2 h.
+  const ochoPm = sieteAm + 13 * H;
+  assert.strictEqual(A.msDeDiaEntre(ochoPm, ochoPm + 13 * H), 3 * H);
+  // Toda la noche: 0.
+  const diezPm = sieteAm + 15 * H;
+  assert.strictEqual(A.msDeDiaEntre(diezPm, diezPm + 8 * H), 0);
+  assert.strictEqual(A.msDeDiaEntre(5, 1), 0);
+});
+
+test('salud: "sin mensajes" cuenta solo horas de día y avisa si no se pueden leer', () => {
+  const OP = { sinMensajesMs: 3 * H, maxCaidasHora: 0, silencioCaidasMs: 3 * H, soloDeDia: true, maxFallosDescifradoHora: 3 };
+  const diezPm = Date.UTC(2026, 11, 7, 3); // 10 p. m. del 6 dic en Colombia
+  // Toda la noche sin chats: no avisa.
+  let r = A.revisarSaludGlobal({ conectado: true, ultimoPrivado: diezPm, caidas: [] }, A.ESTADO_SALUD_INICIAL, diezPm + 9 * H, OP);
+  assert.strictEqual(r.avisos.length, 0);
+  // A las 10 a. m. (3 h de día): avisa una vez.
+  r = A.revisarSaludGlobal({ conectado: true, ultimoPrivado: diezPm, caidas: [] }, r.estado, diezPm + 12 * H, OP);
+  assert.strictEqual(r.avisos.length, 1);
+  assert.match(r.avisos[0], /3 h de día/);
+  r = A.revisarSaludGlobal({ conectado: true, ultimoPrivado: diezPm, caidas: [] }, r.estado, diezPm + 13 * H, OP);
+  assert.strictEqual(r.avisos.length, 0);
+
+  // Mensajes que no se pueden leer: 3 en una hora avisan, y se calla 3 h.
+  const t = diezPm + 14 * H;
+  const s = { conectado: true, ultimoPrivado: t, caidas: [], fallosDescifrado: [t - 50 * 60_000, t - 20 * 60_000, t - 60_000] };
+  let d = A.revisarSaludGlobal(s, A.ESTADO_SALUD_INICIAL, t, OP);
+  assert.strictEqual(d.avisos.length, 1);
+  assert.match(d.avisos[0], /no pudo leer 3 mensajes/);
+  d = A.revisarSaludGlobal(s, d.estado, t + 60_000, OP);
+  assert.strictEqual(d.avisos.length, 0);
+  // Sin la opción, no avisa (compatibilidad).
+  assert.strictEqual(A.revisarSaludGlobal(s, A.ESTADO_SALUD_INICIAL, t, { ...OP, maxFallosDescifradoHora: 0 }).avisos.length, 0);
+});
+
+test('estado de recepción para la consola', () => {
+  const base = { conectado: true, msSinChatsDeDia: 0, umbralMsDia: 3 * H, fallosUltimaHora: 0 };
+  assert.strictEqual(E.estadoRecepcion(base), 'ok');
+  assert.strictEqual(E.estadoRecepcion({ ...base, msSinChatsDeDia: 3 * H }), 'sin_chats');
+  assert.strictEqual(E.estadoRecepcion({ ...base, fallosUltimaHora: 3, msSinChatsDeDia: 9 * H }), 'no_descifra');
+  assert.strictEqual(E.estadoRecepcion({ ...base, conectado: false }), 'desconocido');
+  assert.strictEqual(E.estadoRecepcion({ ...base, umbralMsDia: 0, msSinChatsDeDia: 99 * H }), 'ok');
+  assert.match(E.textoEvento('no_descifra'), /no se pudo leer/);
+});

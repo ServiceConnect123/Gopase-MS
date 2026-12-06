@@ -108,7 +108,8 @@ test('alertas generales: niveles, rutas y orden', () => {
 
   const silencio = R.armarAlertas({ ...base, global: { conectado: true, ultimoPrivado: ahora - 30 * 3_600_000, caidasUltimaHora: 7 } });
   assert.deepStrictEqual(silencio.map((a) => a.nivel), ['alta', 'media']);
-  assert.match(silencio[1].titulo, /30 horas/);
+  // 30 h atrás desde las 10 a. m. de Colombia: 14 h de día del 5 dic + 3 h del 6.
+  assert.match(silencio[1].titulo, /17 horas de día/);
 
   // Umbral en 0 = no avisar.
   const sinAviso = R.armarAlertas({
@@ -195,7 +196,7 @@ test('respuesta a un caso: no vacía y máximo 2000 caracteres', () => {
 
 test('ajustes: valores por defecto, validación de tipos y rangos, PUT parcial', () => {
   assert.deepStrictEqual(R.normalizarAjustes(null), {
-    alertaSinMensajesH: 24, alertaCaidasHora: 6, pedirMotivo: true, avisarAdmin: false, expiraModoAdminMin: 120,
+    alertaSinMensajesH: 3, alertaCaidasHora: 6, pedirMotivo: true, avisarAdmin: false, expiraModoAdminMin: 120,
     agenteActivo: true, alertasWhatsapp: true,
   });
   assert.strictEqual(R.normalizarAjustes({ agenteActivo: false }).agenteActivo, false);
