@@ -115,8 +115,7 @@ export class WspQueueService implements OnApplicationBootstrap {
   /**
    * Retención: borra firmas de deduplicación de más de 1 día y lotes terminados
    * de más de 30 días (contienen teléfonos y textos). Corre al arrancar.
-   * Para que la consulta por `creadoEn` no descargue todo el nodo, conviene
-   * declarar `".indexOn": ["creadoEn"]` en las reglas de `wsp_cola`.
+   * Los lotes viejos se buscan por clave (empieza con la hora), sin índice en las reglas.
    */
   private async limpiar(): Promise<void> {
     const db = this.firebase.db();
@@ -125,10 +124,13 @@ export class WspQueueService implements OnApplicationBootstrap {
     for (const [k, v] of Object.entries<any>(firmas.val() || {})) {
       if (Date.now() - Number(v?.at || 0) > 24 * 3600_000) updates[`${FIRMAS}/${k}`] = null;
     }
+    // Los ids empiezan con la hora de creación (`<Date.now()>_<uuid>`): ordenar por
+    // clave da el mismo orden que `creadoEn` y no necesita `.indexOn` en las reglas
+    // (sin ese índice, RTDB rechazaba la consulta y la limpieza nunca corría).
     const viejos = await db
       .ref(COLA)
-      .orderByChild('creadoEn')
-      .endAt(Date.now() - 30 * 24 * 3600_000)
+      .orderByKey()
+      .endAt(`${Date.now() - 30 * 24 * 3600_000}_`)
       .limitToFirst(200)
       .get();
     for (const [k, v] of Object.entries<any>(viejos.val() || {})) {
