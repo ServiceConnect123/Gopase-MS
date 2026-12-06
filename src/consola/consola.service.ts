@@ -356,13 +356,13 @@ export class ConsolaService {
     const ref = this.db().ref(INGRESOS_PATH).push();
     await ref.set({ ts, usuario: quien, conjunto: nombre, conjuntoId: String(conj.id || ''), motivo: v.motivo });
 
-    // Auditoría del conjunto. El monitoreo descarta los usuarios que empiezan por
-    // "superadmin" (skipUsuarios): este registro va con prefijo «consola:» para que
-    // el ingreso SÍ quede en el historial del conjunto.
+    // Auditoría del conjunto con el usuario real. El monitoreo descarta al
+    // superadmin (skipUsuarios); `forzar` hace que el ingreso sí quede.
     const ok = await this.activity
       ?.logAwait({
         vista: 'Consola · Ingreso como administrador',
-        usuario: `consola:${quien}`,
+        usuario: quien,
+        forzar: true,
         conjunto: nombre,
         detalle: { accion: 'ingreso_admin', superadmin: quien, motivo: v.motivo || null, ingresoId: ref.key },
         meta: { ip: meta.ip, userAgent: meta.userAgent },
@@ -393,7 +393,8 @@ export class ConsolaService {
     if (!v.salioEn) await ref.update({ salioEn });
     this.activity?.log({
       vista: 'Consola · Salida del modo administrador',
-      usuario: `consola:${quien}`,
+      usuario: quien,
+      forzar: true,
       conjunto: String(v.conjunto || ''),
       detalle: { accion: 'salida_admin', superadmin: quien, ingresoId: id },
     });

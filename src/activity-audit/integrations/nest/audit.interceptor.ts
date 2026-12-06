@@ -12,6 +12,7 @@ import {
 import { Observable, tap } from 'rxjs';
 import { ActivityLogger } from '../../core/activity-logger';
 import { ACTIVITY_LOGGER } from './activity-audit.tokens';
+import { modoAdminDe } from '../../core/modo-admin';
 
 /** Campos que NUNCA deben quedar registrados en los logs de auditoría. */
 const SENSITIVE_KEYS = [
@@ -90,13 +91,17 @@ export class AuditInterceptor implements NestInterceptor {
       // Vista legible para el monitoreo, p. ej. "Eliminó Pago" / "Creó Propietario".
       const vista = `${accion} ${recurso}`;
       const { usuario, conjunto } = resolveWho(req);
+      // Superadmin en modo administrador: se registra con su nombre (ver modo-admin.ts).
+      const modoAdmin = modoAdminDe(req);
 
       this.activity.log({
         vista,
         usuario,
         conjunto,
         error,
+        forzar: !!modoAdmin,
         detalle: {
+          ...(modoAdmin ? { modoAdmin: { ingresoId: modoAdmin } } : {}),
           accion,
           recurso,
           metodo: method,

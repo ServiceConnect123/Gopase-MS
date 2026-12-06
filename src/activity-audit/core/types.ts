@@ -49,6 +49,12 @@ export type ActivityInput = Omit<ActivityLog, 'timestamp'> & {
    * ErrorReporter (si hay uno) y su id queda en `meta.errorEventId`.
    */
   error?: unknown;
+  /**
+   * Registrar aunque el usuario esté en `skipUsuarios` (no salta `skipAmbientes`).
+   * Lo usa el modo administrador del superadmin: lo que hace dentro de un
+   * conjunto sí queda en el historial de ese conjunto.
+   */
+  forzar?: boolean;
 };
 
 /** Un error técnico agrupado (issue) en la herramienta de errores. Sin datos personales. */

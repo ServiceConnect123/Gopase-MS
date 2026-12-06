@@ -4,7 +4,8 @@
 // Contrato de API para que el cliente registre actividad (con evidenciaUrl
 // opcional, ya subida a Storage) y para consultar las métricas de sesión.
 
-import { Body, Controller, Delete, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { modoAdminDe } from '../../core/modo-admin';
 import { ApiOperation, ApiProperty, ApiPropertyOptional, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Inject, Optional } from '@nestjs/common';
 import { ActivityLogger } from '../../core/activity-logger';
@@ -89,13 +90,16 @@ export class AuditController {
 
   @Post('activity')
   @ApiOperation({ summary: 'Registra un evento de actividad (no bloqueante).' })
-  logActivity(@Body() body: ActivityLogDto): { ok: true } {
+  logActivity(@Body() body: ActivityLogDto, @Req() req?: any): { ok: true } {
+    // Superadmin en modo administrador: su actividad sí se registra (ver modo-admin.ts).
+    const modoAdmin = modoAdminDe(req);
     // Fire-and-forget: respondemos de inmediato sin esperar a Firebase.
     this.activity.log({
       vista: body.vista,
       usuario: body.usuario,
       conjunto: body.conjunto,
-      detalle: body.detalle ?? {},
+      forzar: !!modoAdmin,
+      detalle: { ...(body.detalle ?? {}), ...(modoAdmin ? { modoAdmin: { ingresoId: modoAdmin } } : {}) },
       evidenciaUrl: body.evidenciaUrl,
     });
     return { ok: true };

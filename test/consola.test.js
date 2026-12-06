@@ -238,3 +238,13 @@ test('ingresos: conjunto por id o nombre, motivo obligatorio si se pide, vigenci
   assert.strictEqual(R.ingresoActivo({ ts: '2026-12-06T11:59:00.000Z', salioEn: '2026-12-06T11:59:30.000Z' }, 120, ahora), false);
   assert.strictEqual(R.ingresoActivo({}, 120, ahora), false);
 });
+
+test('modo administrador: solo el superadmin con id válido activa X-Modo-Admin', () => {
+  const { modoAdminDe } = require(path.join(__dirname, '../dist/activity-audit/core/modo-admin.js'));
+  const req = (rol, h) => ({ user: { rol }, headers: h === undefined ? {} : { 'x-modo-admin': h } });
+  assert.strictEqual(modoAdminDe(req('superAdmin', '-Nabc_123')), '-Nabc_123');
+  assert.strictEqual(modoAdminDe(req('admin', '-Nabc_123')), null);
+  assert.strictEqual(modoAdminDe(req('superAdmin')), null);
+  assert.strictEqual(modoAdminDe(req('superAdmin', 'a/b')), null);
+  assert.strictEqual(modoAdminDe({ headers: { 'x-modo-admin': 'x' } }), null);
+});

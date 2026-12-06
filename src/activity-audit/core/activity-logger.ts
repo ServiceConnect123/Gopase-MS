@@ -220,7 +220,7 @@ export class ActivityLogger {
     }
     // Filtra por usuario (p. ej. no registrar actividad del superAdmin).
     const usuario = String(input.usuario || 'anonimo');
-    if (this.deps.skipUsuarios?.length) {
+    if (this.deps.skipUsuarios?.length && !input.forzar) {
       const u = usuario.toLowerCase();
       if (this.deps.skipUsuarios.some((s) => u === s.toLowerCase() || u.startsWith(s.toLowerCase()))) return null;
     }
