@@ -223,6 +223,17 @@ export class AgenteService implements OnModuleInit, OnModuleDestroy {
       this.logger.log(`[agente] Límite de mensajes por hora alcanzado: no se responde.`);
       return;
     }
+    // Desde aquí siempre hay respuesta: leído y "escribiendo…" mientras piensa.
+    this.whatsapp.empezarAEscribir(m.chatJid, m.telefono);
+    try {
+      await this.atenderConRespuesta(m, usuario, ck, texto, lim);
+    } finally {
+      this.whatsapp.dejarDeEscribir(m.chatJid, m.telefono);
+    }
+  }
+
+  /** Arma y envía la respuesta del agente (ya validado quién escribe). */
+  private async atenderConRespuesta(m: MensajeAgente, usuario: any, ck: string, texto: string, lim: string): Promise<void> {
     if (lim === 'aviso') {
       await this.responder(m, RESPUESTA_LIMITE);
       return;
@@ -280,7 +291,7 @@ export class AgenteService implements OnModuleInit, OnModuleDestroy {
 
   /** Responde al chat y deja en el log si salió o no (antes fallaba en silencio). */
   private async responder(m: MensajeAgente, texto: string): Promise<boolean> {
-    const ok = await this.whatsapp.responderGlobal(m.chatJid, texto, m.telefono).catch(() => false);
+    const ok = await this.whatsapp.responderGlobal(m.chatJid, texto, m.telefono, { humano: true }).catch(() => false);
     if (!ok) this.logger.warn(`[agente] No se pudo enviar la respuesta a …${String(m.telefono || '').slice(-4) || 'sin teléfono'}.`);
     return ok;
   }

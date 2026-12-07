@@ -29,6 +29,7 @@ import {
 import { Entrega, SentMessageStore } from './sent-message.store';
 import { SessionLock } from './session-lock';
 import { parseWaVersion, resolverWaVersion, WaVersion } from './wa-version';
+import { dividirRespuesta, PAUSA_ENTRE_BURBUJAS_MS, tiempoEscritura } from '../agente/humano.rules';
 import { agregarEvento, EventoGlobal, normalizarEventos, textoEvento, tipoCierre, TipoEventoGlobal } from './eventos-global.rules';
 import { TemporalesPorChat, expiracionDe } from './temporales';
 import { CanalWsp, sesionesCandidatas } from './remitente.rules';
@@ -1369,10 +1370,104 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
    * número (`@s.whatsapp.net`): enviar al LID sin sesión Signal hacia él no da
    * error, pero el mensaje nunca llega (el agente "respondía" y nadie lo veía).
    */
-  async responderGlobal(jid: string, texto: string, telefono?: string): Promise<boolean> {
+  async responderGlobal(jid: string, texto: string, telefono?: string, opts: { humano?: boolean } = {}): Promise<boolean> {
+    const destino = this.destinoGlobal(jid, telefono);
+    if (!opts.humano) return this.responder('', destino, texto);
+
+    // Como una persona: "escribiendo…" el tiempo que tomaría escribirlo (ya
+    // cuenta lo que tardó la IA) y las respuestas largas en varias burbujas.
+    const partes = dividirRespuesta(texto);
+    if (!partes.length) return false;
+    const inicio = this.escribiendo.get(destino)?.desde ?? Date.now();
+    this.presencia(destino, 'composing');
+    let enviados = 0;
+    for (let i = 0; i < partes.length; i++) {
+      const falta = tiempoEscritura(partes[i], Math.random()) - (i === 0 ? Date.now() - inicio : 0);
+      if (falta > 0) await new Promise((r) => setTimeout(r, falta));
+      const ok = await this.responder('', destino, partes[i]);
+      if (!ok) break;
+      enviados++;
+      if (i < partes.length - 1) {
+        await new Promise((r) => setTimeout(r, PAUSA_ENTRE_BURBUJAS_MS));
+        this.presencia(destino, 'composing');
+      }
+    }
+    this.dejarDeEscribir(jid, telefono);
+    return enviados > 0;
+  }
+
+  /** Chat al que se responde: si llegó como @lid y se conoce el teléfono, el del número. */
+  private destinoGlobal(jid: string, telefono?: string): string {
     const tel = String(telefono || '').replace(/\D/g, '');
-    const destino = String(jid || '').endsWith('@lid') && tel.length >= 10 ? `${tel}@s.whatsapp.net` : jid;
-    return this.responder('', destino, texto);
+    return String(jid || '').endsWith('@lid') && tel.length >= 10 ? `${tel}@s.whatsapp.net` : jid;
+  }
+
+  // ------------------------------------------------------------------
+  // Ritmo humano del agente: leído, "escribiendo…" y en línea
+  // ------------------------------------------------------------------
+
+  /** Mensajes recibidos por chat, para marcarlos como leídos al empezar a responder. */
+  private readonly porLeer = new Map<string, any[]>();
+  /** Chats donde el agente está "escribiendo…" (se renueva: WhatsApp lo quita a los ~10 s). */
+  private readonly escribiendo = new Map<string, { desde: number; timer: NodeJS.Timeout; tope: NodeJS.Timeout }>();
+  private desconectarPresenciaTimer: NodeJS.Timeout | null = null;
+
+  private presencia(destino: string, tipo: 'composing' | 'paused' | 'available' | 'unavailable'): void {
+    const sock: any = this.sessions.get(WhatsappService.DEFAULT_KEY)?.sock;
+    if (!sock?.sendPresenceUpdate) return;
+    const p = tipo === 'available' || tipo === 'unavailable' ? sock.sendPresenceUpdate(tipo) : sock.sendPresenceUpdate(tipo, destino);
+    Promise.resolve(p).catch(() => undefined);
+  }
+
+  /**
+   * El agente va a responder: marca como leídos los mensajes del chat (doble
+   * check azul), se pone "en línea" y muestra "escribiendo…" mientras piensa.
+   */
+  empezarAEscribir(jid: string, telefono?: string): void {
+    const s = this.sessions.get(WhatsappService.DEFAULT_KEY);
+    const sock: any = s?.sock;
+    if (!s?.ready || !sock) return;
+    const destino = this.destinoGlobal(jid, telefono);
+    const claves = this.porLeer.get(jid);
+    this.porLeer.delete(jid);
+    if (claves?.length && sock.readMessages) Promise.resolve(sock.readMessages(claves)).catch(() => undefined);
+    if (this.desconectarPresenciaTimer) {
+      clearTimeout(this.desconectarPresenciaTimer);
+      this.desconectarPresenciaTimer = null;
+    }
+    this.presencia(destino, 'available');
+    if (sock.presenceSubscribe) Promise.resolve(sock.presenceSubscribe(destino)).catch(() => undefined);
+    const previo = this.escribiendo.get(destino);
+    if (previo) {
+      clearInterval(previo.timer);
+      clearTimeout(previo.tope);
+    }
+    this.presencia(destino, 'composing');
+    const timer = setInterval(() => this.presencia(destino, 'composing'), 8_000);
+    timer.unref?.();
+    // Nunca más de 60 s "escribiendo…" (si algo falla, se apaga solo).
+    const tope = setTimeout(() => this.dejarDeEscribir(jid, telefono), 60_000);
+    tope.unref?.();
+    this.escribiendo.set(destino, { desde: previo?.desde ?? Date.now(), timer, tope });
+  }
+
+  /** Quita "escribiendo…" y, si nadie más está en curso, sale de "en línea" a los 10 s. */
+  dejarDeEscribir(jid: string, telefono?: string): void {
+    const destino = this.destinoGlobal(jid, telefono);
+    const e = this.escribiendo.get(destino);
+    if (!e) return;
+    clearInterval(e.timer);
+    clearTimeout(e.tope);
+    this.escribiendo.delete(destino);
+    this.presencia(destino, 'paused');
+    if (this.escribiendo.size === 0) {
+      if (this.desconectarPresenciaTimer) clearTimeout(this.desconectarPresenciaTimer);
+      this.desconectarPresenciaTimer = setTimeout(() => {
+        this.desconectarPresenciaTimer = null;
+        if (this.escribiendo.size === 0) this.presencia('', 'unavailable');
+      }, 10_000);
+      this.desconectarPresenciaTimer.unref?.();
+    }
   }
 
   private esChatPrivado(jid: unknown): boolean {
@@ -1392,6 +1487,12 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     }
     const pn = String((msg.key as any)?.senderPn || (msg.key as any)?.participantPn || '');
     const telefono = (/@s\.whatsapp\.net$/.test(chatJid) ? chatJid : pn).split('@')[0].split(':')[0].replace(/\D/g, '');
+    // Se marcan como leídos cuando el agente empieza a responder.
+    if (msg.key) {
+      const lista = [...(this.porLeer.get(chatJid) || []), msg.key].slice(-20);
+      this.porLeer.set(chatJid, lista);
+      if (this.porLeer.size > 500) this.porLeer.delete(this.porLeer.keys().next().value as string);
+    }
     await this.manejadorAgente!({ chatJid, telefono, texto: texto || '', tieneImagen, nombre: String(msg.pushName || '') });
   }
 
