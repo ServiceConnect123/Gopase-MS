@@ -643,6 +643,7 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
       }
     };
     paso(`inicio (${this.sessions.size} sesiones)`);
+    process.once('exit', (code) => paso(`el proceso terminó (código ${code})`));
     const cerrar = async (session: WhatsappSession) => {
       if (session.lockTimer) clearTimeout(session.lockTimer);
       session.ready = false;
@@ -665,18 +666,24 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
         /* no-op */
       }
       paso(`[${session.key}] socket cerrado`);
+      // Cada paso con su propio tope: si guardar se demora, igual se libera el
+      // candado para que la instancia nueva no espere a que venza (45 s).
+      const conTope = <T>(p: Promise<T>, ms: number) =>
+        Promise.race([p.then(() => 'ok' as const), new Promise<'tope'>((r) => setTimeout(() => r('tope'), ms))]);
       try {
-        await session.flushSession?.();
-        paso(`[${session.key}] llaves guardadas`);
+        const r = await conTope(Promise.resolve(session.flushSession?.()), 4_000);
+        paso(`[${session.key}] ${r === 'ok' ? 'llaves guardadas' : 'guardar llaves tardó más de 4 s (se sigue)'}`);
       } catch (e: any) {
         paso(`[${session.key}] ERROR guardando llaves: ${e?.message}`);
       }
       if (session.lockHeld) {
         session.lockHeld = false;
-        await this.lock.release(session.sessionKey).then(
-          () => paso(`[${session.key}] candado liberado`),
-          (e: any) => paso(`[${session.key}] ERROR liberando candado: ${e?.message}`),
-        );
+        try {
+          const r = await conTope(this.lock.release(session.sessionKey), 3_000);
+          paso(`[${session.key}] ${r === 'ok' ? 'candado liberado' : 'liberar el candado tardó más de 3 s'}`);
+        } catch (e: any) {
+          paso(`[${session.key}] ERROR liberando candado: ${e?.message}`);
+        }
       } else {
         paso(`[${session.key}] no tenía el candado`);
       }
@@ -685,10 +692,10 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
       await Promise.all([...this.sessions.values()].map((x) => cerrar(x)));
       await this.store.flush().catch(() => undefined);
     })();
-    const tope = new Promise<'tope'>((r) => {
-      const t = setTimeout(() => r('tope'), WhatsappService.APAGADO_MAX_MS);
-      t.unref?.();
-    });
+    // Este temporizador NO se libera (sin unref): mantiene vivo el proceso
+    // hasta terminar. Antes, con todo cerrado, Node salía a mitad del guardado
+    // (registro: se detenía en «socket cerrado») y el candado no se liberaba.
+    const tope = new Promise<'tope'>((r) => setTimeout(() => r('tope'), WhatsappService.APAGADO_MAX_MS));
     this.apagado = Promise.race([trabajo.then(() => 'ok' as const), tope]).then((r) => {
       const ms = Date.now() - inicio;
       if (r === 'tope') paso(`superó ${WhatsappService.APAGADO_MAX_MS / 1000} s; puede quedar algo sin guardar`);
