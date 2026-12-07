@@ -84,7 +84,32 @@ console.error = (...args: any[]) => {
   }
   originalConsoleError(...args);
 };
+/**
+ * libsignal también imprime con console.info/console.log el objeto COMPLETO de
+ * la sesión al cerrarla o abrirla ("Closing session: SessionEntry {...}"),
+ * incluidas las llaves privadas. No deben quedar en los logs de Render: se
+ * descartan y solo se cuenta cuántas sesiones se renegociaron (si sube mucho,
+ * los destinatarios están viendo "Esperando este mensaje").
+ */
+let sesionesRenegociadas = 0;
+const PREFIJOS_SESION = ['Closing session', 'Closing open session', 'Opening session', 'Removing old closed session', 'Session already closed', 'Session already open', 'Migrating session'];
+const filtrarSesion = (original: (...a: any[]) => void) => (...args: any[]) => {
+  const first = typeof args[0] === 'string' ? args[0] : '';
+  if (PREFIJOS_SESION.some((p) => first.startsWith(p))) {
+    if (first.startsWith('Closing')) sesionesRenegociadas++;
+    return;
+  }
+  original(...args);
+};
+console.info = filtrarSesion(console.info.bind(console));
+console.log = filtrarSesion(console.log.bind(console));
+console.warn = filtrarSesion(console.warn.bind(console));
+
 setInterval(() => {
+  if (sesionesRenegociadas > 0) {
+    new Logger('libsignal').log(`${sesionesRenegociadas} sesiones de cifrado renegociadas en el último minuto.`);
+    sesionesRenegociadas = 0;
+  }
   if (signalNoiseCount > 0) {
     new Logger('libsignal').warn(
       `${signalNoiseCount} mensajes entrantes no se pudieron descifrar (Bad MAC) en el último minuto.`,
