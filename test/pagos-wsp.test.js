@@ -182,12 +182,13 @@ function armar({ ia = { success: true, monto: 60000, analysis: { esAutentico: tr
 }
 const msg = (o = {}) => ({ conjunto: 'Villa Mayra', sesion: 'villa mayra', id: 'M1', clave: {}, esGrupo: true, chatJid: 'g@g.us', responderA: '573001234567@s.whatsapp.net', telefono: '573001234567', texto: '#pago nov', imagen: Buffer.from('img-1'), ...o });
 
-test('registra el pago En revisión y responde en privado', async () => {
+test('registra el pago En revisión sin escribir por WhatsApp (solo una reacción en el grupo)', async () => {
   const { svc, creados, fb } = armar();
   const s = await svc.procesar(msg());
   assert.strictEqual(s.estado, 'registrado');
-  assert.strictEqual(s.reaccion, '✅');
-  assert.match(s.respuesta, /noviembre 2026 por \$60\.000 \(Alex G\. · 97\)/);
+  assert.strictEqual(s.reaccion, '👀');
+  assert.deepStrictEqual([s.respuesta, s.aviso], [undefined, undefined]);
+  assert.strictEqual((await armar().svc.procesar(msg({ esGrupo: false }))).reaccion, undefined);
   const c = creados[0];
   assert.deepStrictEqual([c.usuario, c.estado, c.montoPerMonth, c.tipoRecaudo], ['alex97', 'Pendiente', '60000', 'Administración']);
   assert.deepStrictEqual(c.periodos, [{ mes: 'Noviembre', anio: 2026 }]);
@@ -213,12 +214,10 @@ test('sin foto o sin identificar: rechaza con instrucción', async () => {
   assert.strictEqual(creados.length, 0);
 });
 
-test('enviado por otro número: avisa al titular', async () => {
+test('enviado por otro número: se registra sin escribirle a nadie', async () => {
   const { svc } = armar();
   const s = await svc.procesar(msg({ telefono: '573150000000', texto: '#pago Usuario: alex97 nov' }));
-  assert.strictEqual(s.estado, 'registrado');
-  assert.strictEqual(s.aviso.telefono, '3001234567');
-  assert.match(s.aviso.texto, /a tu nombre, enviado desde otro número/);
+  assert.deepStrictEqual([s.estado, s.respuesta, s.aviso], ['registrado', undefined, undefined]);
 });
 
 test('inquilino habilitado: va a la cuenta del propietario con pagadoPor', async () => {
@@ -231,7 +230,7 @@ test('valor escrito distinto al leído y posible manipulación: marcas para el a
   const { svc, creados } = armar({ ia: { success: true, monto: 60000, analysis: { esAutentico: false, checkedDestinatario: true, destinatarioCorrecto: true } } });
   const s = await svc.procesar(msg({ texto: '#pago nov 90000' }));
   assert.match(creados[0].referencia, /\[AI:MANIPULACION,MONTO\]$/);
-  assert.match(s.respuesta, /no coincide con el del comprobante/);
+  assert.strictEqual(s.respuesta, undefined);
 });
 
 test('comprobante a otra cuenta: no se registra (con #pago se explica)', async () => {
@@ -407,7 +406,7 @@ const libre = (o = {}) => msg({ texto: 'Pago admon parcela 16B villa maira2 Jos�
 test('grupo, texto libre desde el celular del propietario: registra por el teléfono', async () => {
   const { svc, creados, fb } = armarGrupo();
   const s = await svc.procesar(libre());
-  assert.deepStrictEqual([s.estado, s.reaccion], ['registrado', '✅']);
+  assert.deepStrictEqual([s.estado, s.reaccion, s.respuesta], ['registrado', '👀', undefined]);
   assert.deepStrictEqual([creados[0].usuario, creados[0].estado, creados[0].periodos], ['jl', 'Pendiente', [{ mes: 'Diciembre', anio: 2026 }]]);
   assert.match(creados[0].referencia, /desde \+573001111111 · op 8439527303$/);
   const reg = fb.data.wsp_pagos.registros['villa mayra'].M1;

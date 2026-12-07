@@ -410,17 +410,10 @@ export class PagosWspService implements OnModuleInit {
       via: match.via,
     });
 
-    const quien = `${nombreCorto(match.cuenta.nombre)}${match.cuenta.parcela ? ` · ${match.cuenta.parcela}` : ''}`;
-    const avisos = flags.includes('MONTO') ? `\n⚠️ El valor escrito no coincide con el del comprobante (${pesos(detectado)}).` : '';
-    const firma = m.esGrupo ? '' : FIRMA_REDES;
-    const respuesta = `✅ Recibimos tu pago de ${listaMeses(per.periodos)} por ${pesos(total)} (${quien}). Queda en revisión de la administración.${avisos}${firma}`;
-
-    const telTitular = normTelefono(match.cuenta.phone || match.cuenta.telefono);
-    const aviso =
-      match.enviadoPorOtro && telTitular && telTitular !== normTelefono(m.telefono)
-        ? { telefono: telTitular, texto: `ℹ️ Se registró un pago de ${listaMeses(per.periodos)} por ${pesos(total)} a tu nombre, enviado desde otro número. Queda en revisión. Si no lo reconoces, avisa a la administración.` }
-        : undefined;
-    return { estado: 'registrado', respuesta, reaccion: m.esGrupo ? '✅' : undefined, aviso, ids: res.ids };
+    // Registrado (En revisión): no se escribe por WhatsApp. El propietario
+    // recibe el recibo solo cuando la administración aprueba el pago. En el
+    // grupo queda una reacción 👀 para que sepa que se recibió.
+    return { estado: 'registrado', reaccion: m.esGrupo ? '👀' : undefined, ids: res.ids };
   }
 
   // ------------------------------------------------------------ inducción
