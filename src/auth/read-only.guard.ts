@@ -15,6 +15,7 @@ import { IS_PUBLIC_KEY } from './public.decorator';
  *   - Rutas @Public() (login, ops): no llevan usuario suspendido.
  *   - Pagar la suscripción (/billing*) y leer el perfil propio (/auth*, /profile),
  *     para que el admin pueda regularizar y seguir operando su cuenta.
+ *   - Casos de soporte (/soporte*): pedir ayuda no cambia datos del conjunto.
  *   - superAdmin: nunca se le aplica (no pertenece a un conjunto).
  *
  * Como el flag viaja firmado en el JWT, no hay consulta extra por request. Un
@@ -24,8 +25,9 @@ import { IS_PUBLIC_KEY } from './public.decorator';
 @Injectable()
 export class ReadOnlyGuard implements CanActivate {
   // Prefijos que un conjunto suspendido SÍ puede escribir (pagar y gestionar su cuenta;
-  // /anuncios solo registra que vio un anuncio, la gestión es del superAdmin).
-  private static readonly ESCRITURA_PERMITIDA = ['/billing', '/auth', '/profile', '/anuncios'];
+  // /anuncios solo registra que vio un anuncio, la gestión es del superAdmin;
+  // /soporte: el admin suspendido también necesita pedir ayuda).
+  private static readonly ESCRITURA_PERMITIDA = ['/billing', '/auth', '/profile', '/anuncios', '/soporte'];
 
   constructor(private readonly reflector: Reflector) {}
 

@@ -20,6 +20,7 @@ import { BenefitsModule } from './agreements/benefits.module';
 import { GuestsModule } from './guests/guests.module';
 import { FundsModule } from './funds/funds.module';
 import { PqrsModule } from './pqrs/pqrs.module';
+import { SoporteModule } from './soporte/soporte.module';
 import { CommunityReportsModule } from './community-reports/community-reports.module';
 import { NoticiasModule } from './noticias/noticias.module';
 import { AvisosModule } from './avisos/avisos.module';
@@ -118,6 +119,7 @@ import { auditEnv } from './common/app-env';
     GuestsModule,
     FundsModule,
     PqrsModule,
+    SoporteModule,
     CommunityReportsModule,
     NoticiasModule,
     AvisosModule,
