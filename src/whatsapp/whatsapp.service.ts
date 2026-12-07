@@ -322,6 +322,8 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
   /** Descartados por cola llena, pendientes de anotar como aviso para el admin. */
   private readonly descartesPendientes = new Map<string, { conjunto: string; n: number }>();
   private descartesTimer: NodeJS.Timeout | null = null;
+  /** Edad máxima de un mensaje del grupo de pagos para registrarlo (por defecto 6 h). */
+  static readonly LECTURA_MAX_EDAD_MS = Math.max(30 * 60_000, Number(process.env.WSP_LECTURA_MAX_EDAD_MIN || 360) * 60_000);
   private static readonly LECTURA_MAX_MIN = Math.max(5, Number(process.env.WSP_LECTURA_MAX_MIN) || 40);
   private static readonly LECTURA_MAX_COLA = Math.max(50, Number(process.env.WSP_LECTURA_MAX_COLA) || 300);
 
@@ -1734,6 +1736,15 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     if (!cfg || !chatJid) return;
     const esGrupo = !!isJidGroup(chatJid);
     if (esGrupo ? !cfg.grupos.has(chatJid) : !cfg.chats) return;
+
+    // Solo mensajes recientes. Al reconectar (o tras actualizar Baileys, que
+    // ahora sí descifra lo que antes fallaba) WhatsApp entrega mensajes viejos
+    // del grupo, y se registraban como pagos nuevos de hoy.
+    const ts = Number(msg.messageTimestamp?.toNumber?.() ?? msg.messageTimestamp) * 1000;
+    if (Number.isFinite(ts) && ts > 0 && Date.now() - ts > WhatsappService.LECTURA_MAX_EDAD_MS) {
+      this.diagLectura(session.key, `mensaje de hace ${Math.round((Date.now() - ts) / 3_600_000)} h: no se registra (antiguo)`);
+      return;
+    }
 
     const m = desenvolver(msg.message);
     if (!m) return;
