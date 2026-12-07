@@ -608,6 +608,16 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     if (this.revisionTimer) clearInterval(this.revisionTimer);
     if (this.lockTimer) clearInterval(this.lockTimer);
     const inicio = Date.now();
+    // Registro SÍNCRONO (fs.writeSync): al apagarse, stdout por pipe es
+    // asíncrono y las últimas líneas se perdían; así se ve hasta dónde llegó.
+    const paso = (texto: string) => {
+      try {
+        require('fs').writeSync(2, `[WhatsappService] Apagado +${Date.now() - inicio} ms: ${texto}\n`);
+      } catch {
+        /* no-op */
+      }
+    };
+    paso(`inicio (${this.sessions.size} sesiones)`);
     const cerrar = async (session: WhatsappSession) => {
       if (session.lockTimer) clearTimeout(session.lockTimer);
       session.ready = false;
@@ -623,19 +633,27 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
       } catch {
         /* no-op */
       }
+      paso(`[${session.key}] entrantes detenidos`);
       try {
-        await sock?.end(undefined);
+        await Promise.race([Promise.resolve(sock?.end(undefined)), new Promise((r) => setTimeout(r, 3_000))]);
       } catch {
         /* no-op */
       }
+      paso(`[${session.key}] socket cerrado`);
       try {
         await session.flushSession?.();
+        paso(`[${session.key}] llaves guardadas`);
       } catch (e: any) {
-        this.logger.error(`[${session.key}] No se pudieron guardar las llaves al apagar: ${e?.message}`);
+        paso(`[${session.key}] ERROR guardando llaves: ${e?.message}`);
       }
       if (session.lockHeld) {
         session.lockHeld = false;
-        await this.lock.release(session.sessionKey).catch(() => undefined);
+        await this.lock.release(session.sessionKey).then(
+          () => paso(`[${session.key}] candado liberado`),
+          (e: any) => paso(`[${session.key}] ERROR liberando candado: ${e?.message}`),
+        );
+      } else {
+        paso(`[${session.key}] no tenía el candado`);
       }
     };
     const trabajo = (async () => {
@@ -648,8 +666,8 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     });
     this.apagado = Promise.race([trabajo.then(() => 'ok' as const), tope]).then((r) => {
       const ms = Date.now() - inicio;
-      if (r === 'tope') this.logger.error(`WhatsApp: el apagado superó ${WhatsappService.APAGADO_MAX_MS / 1000} s; puede quedar algo sin guardar.`);
-      else this.logger.log(`WhatsApp: sesiones guardadas y candados liberados (${ms} ms).`);
+      if (r === 'tope') paso(`superó ${WhatsappService.APAGADO_MAX_MS / 1000} s; puede quedar algo sin guardar`);
+      else paso(`listo: sesiones guardadas y candados liberados (${ms} ms)`);
     });
     return this.apagado;
   }
