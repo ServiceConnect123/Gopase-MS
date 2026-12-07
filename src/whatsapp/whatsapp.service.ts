@@ -661,6 +661,16 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     };
     paso(`inicio (${this.sessions.size} sesiones)`);
     process.once('exit', (code) => paso(`el proceso terminó (código ${code})`));
+    // El registro mostró «el proceso terminó (código 0)» 3 ms después de la
+    // señal: algo llama a process.exit antes de que se guarden las llaves. Se
+    // pospone esa salida hasta terminar (o el tope) y se anota quién la pidió.
+    const salirOriginal = process.exit.bind(process);
+    (process as any).exit = (code?: number) => {
+      const quien = String(new Error().stack || '').split('\n').slice(2, 6).map((l) => l.trim()).join(' | ');
+      paso(`process.exit(${code ?? ''}) pedido; se espera a terminar. Origen: ${quien}`);
+      void (this.apagado || Promise.resolve()).finally(() => salirOriginal(code));
+      return undefined as never;
+    };
     const cerrar = async (session: WhatsappSession) => {
       if (session.lockTimer) clearTimeout(session.lockTimer);
       session.ready = false;
