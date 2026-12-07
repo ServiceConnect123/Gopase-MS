@@ -55,6 +55,23 @@ import {
 import { pareceAvisoDePago } from '../pagos-whatsapp/pagos-wsp.induccion';
 import { parsearMensajeLibre } from '../pagos-whatsapp/pagos-wsp.parser';
 
+/**
+ * Teléfono (JID @s.whatsapp.net) de quien escribe, cuando el chat llega por LID.
+ * Baileys 7 lo trae en `remoteJidAlt` / `participantAlt`; Baileys 6 lo traía en
+ * `senderPn` / `participantPn` (se dejan por compatibilidad).
+ */
+function pnDeClave(key: any, grupo = false): string {
+  const k = key || {};
+  const candidatos = grupo
+    ? [k.participantAlt, k.participantPn, k.remoteJidAlt, k.senderPn]
+    : [k.remoteJidAlt, k.senderPn, k.participantAlt, k.participantPn];
+  for (const c of candidatos) {
+    const v = String(c || '');
+    if (/@s\.whatsapp\.net$/.test(v)) return v;
+  }
+  return '';
+}
+
 /** Última versión de WhatsApp Web que funcionó (la usa una instancia nueva si no puede consultarla). */
 const WA_VERSION_RTDB = 'config/wa_version';
 /** Registro de conexión del número global (consola del superadmin). */
@@ -986,7 +1003,11 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
       shouldIgnoreJid: (jid) =>
         !!((isJidGroup(jid) && !this.lectura.get(session.key)?.grupos.has(jid)) || isJidBroadcast(jid) || isJidNewsletter(jid)),
       // Nunca procesar historial (también genera descifrado y escrituras).
-      shouldSyncHistoryMessage: () => false,
+      // Baileys 7: los mapeos LID↔teléfono y las claves de la app llegan por
+      // la sincronización inicial. Desactivarla toda deja la sesión sin esos
+      // mapeos ("Esperando este mensaje" en el destinatario). Solo se evita la
+      // descarga del historial COMPLETO (lo mismo que hace Baileys por defecto).
+      shouldSyncHistoryMessage: (msg: any) => msg?.syncType !== Baileys.proto.HistorySync.HistorySyncType.FULL,
     });
     session.connecting = false;
 
@@ -1001,7 +1022,7 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
         if (!msg.key?.fromMe && msg.message && msg.key?.remoteJid) {
           const exp = expiracionDe(msg.message);
           this.temporales.anotar(session.key, String(msg.key.remoteJid), exp);
-          const pn = String((msg.key as any)?.senderPn || '');
+          const pn = pnDeClave(msg.key);
           if (pn) this.temporales.anotar(session.key, pn, exp);
         }
         // Número GLOBAL de GoPase: chats privados -> agente de atención.
@@ -1535,7 +1556,7 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
       this.logger.log(`[agente] Mensaje privado sin texto ni imagen (${Object.keys(m)[0] || '?'}): se ignora.`);
       return;
     }
-    const pn = String((msg.key as any)?.senderPn || (msg.key as any)?.participantPn || '');
+    const pn = pnDeClave(msg.key);
     const telefono = (/@s\.whatsapp\.net$/.test(chatJid) ? chatJid : pn).split('@')[0].split(':')[0].replace(/\D/g, '');
     // Se marcan como leídos cuando el agente empieza a responder.
     if (msg.key) {
@@ -1709,7 +1730,7 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     const archivo = imagenDe(m); // foto o PDF
     const texto = textoDe(m);
     const remitente = String((esGrupo ? msg.key?.participant : chatJid) || '');
-    const pn = String((msg.key as any)?.participantPn || (msg.key as any)?.senderPn || '');
+    const pn = pnDeClave(msg.key, true);
     const telefono = (/@s\.whatsapp\.net$/.test(remitente) ? remitente : pn).split('@')[0].split(':')[0].replace(/\D/g, '');
     const base = { session, cfg, esGrupo, chatJid, remitente, telefono };
     const kPend = `${session.key}|${chatJid}|${remitente}`;
