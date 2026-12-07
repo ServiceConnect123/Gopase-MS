@@ -326,8 +326,11 @@ export class PagosWspService implements OnModuleInit {
       // ruido en el historial. Lo demás sí, para que el admin lo vea.
       const fotoCualquiera = m.esGrupo && !conMarca && filtro.motivo.startsWith('no_es_comprobante');
       if (!fotoCualquiera) await registrar('ignorado', { motivo: filtro.motivo, hash });
-      // En el grupo no se responde (puede ser cualquier foto o un pago a otra
-      // cuenta). En el chat privado, o si escribió #pago, se explica.
+      // Una imagen que no es comprobante nunca se responde (ni en privado ni
+      // con #pago): puede ser cualquier foto o captura que alguien comparte.
+      if (filtro.motivo.startsWith('no_es_comprobante')) return { estado: 'ignorado' };
+      // En el grupo no se responde (puede ser un pago a otra cuenta). En el
+      // chat privado, o si escribió #pago, se explica.
       if (m.esGrupo && !conMarca) return { estado: 'ignorado' };
       return { estado: 'ignorado', respuesta: filtro.respuesta, reaccion: m.esGrupo ? '❓' : undefined };
     }

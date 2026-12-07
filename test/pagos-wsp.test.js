@@ -247,12 +247,15 @@ test('sin valor escrito usa el leído por la IA', async () => {
   assert.deepStrictEqual(a.creados[0].periodos.map((p) => p.mes), ['Marzo', 'Abril']);
 });
 
-test('la IA dice que no es un comprobante: no crea el pago y explica', async () => {
-  const { svc, creados, fb } = armar({ ia: { success: true, monto: 0, analysis: { esComprobante: false, esAutentico: true, motivo: 'selfie' } } });
+test('la IA dice que no es un comprobante: no crea el pago ni responde nada', async () => {
+  const ia = { success: true, monto: 0, analysis: { esComprobante: false, esAutentico: true, motivo: 'selfie' } };
+  const { svc, creados, fb } = armar({ ia });
   const s = await svc.procesar(msg());
-  assert.deepStrictEqual([s.estado, s.reaccion, creados.length], ['ignorado', '❓', 0]);
-  assert.match(s.respuesta, /no parece un comprobante/);
+  assert.deepStrictEqual([s.estado, s.respuesta, s.reaccion, creados.length], ['ignorado', undefined, undefined, 0]);
   assert.match(fb.data.wsp_pagos.registros['villa mayra'].M1.motivo, /^no_es_comprobante/);
+  // Tampoco en un chat privado.
+  const priv = await armar({ ia }).svc.procesar(msg({ esGrupo: false }));
+  assert.deepStrictEqual([priv.estado, priv.respuesta, priv.reaccion], ['ignorado', undefined, undefined]);
 });
 
 test('sin lectura de la IA o sin cuenta del conjunto configurada: no se registra', async () => {
