@@ -74,13 +74,14 @@ const USUARIOS = [
 ];
 const id = (texto, remitente) => M.identificarPagador({ usuarios: USUARIOS, conjunto: 'villa mayra', parseado: P.parsearMensajePago(texto), telefonoRemitente: remitente });
 
-test('identifica por usuario, documento y teléfono', () => {
+test('identifica solo por usuario y teléfono; el documento no se acepta', () => {
   const u = id('#pago Usuario: ALEX97', '573001234567');
   assert.deepStrictEqual([u.ok, u.cuenta.usuario, u.via, u.enviadoPorOtro], [true, 'alex97', 'usuario', false]);
-  assert.strictEqual(id('#pago Documento: 52.111.222').cuenta.usuario, 'ana12');
   assert.strictEqual(id('#pago Tel: 3105550000').cuenta.usuario, 'ana12');
-  assert.strictEqual(id('#pago 1020304050 nov').via, 'documento');
   assert.strictEqual(id('#pago 3001234567').via, 'telefono');
+  assert.deepStrictEqual(id('#pago Documento: 52.111.222'), { ok: false, motivo: 'documento_no_valido' });
+  // Un número suelto que es un documento no se toma como documento.
+  assert.strictEqual(id('#pago 1020304050 nov').motivo, 'no_encontrado');
 });
 
 test('sin identificador usa el teléfono del remitente', () => {
@@ -109,10 +110,17 @@ test('roles sin cartera no reciben pagos', () => {
   assert.strictEqual(id('#pago Usuario: vig').motivo, 'sin_cartera');
 });
 
-test('número que coincide con teléfono de uno y documento de otro: ambiguo', () => {
+test('número suelto: solo cuenta como teléfono aunque sea el documento de otro', () => {
   const usuarios = [...USUARIOS, { usuario: 'z', nombre: 'Z', rol: 'propietario', docNum: '3001234567', conjunto: 'Villa Mayra' }];
   const r = M.identificarPagador({ usuarios, conjunto: 'Villa Mayra', parseado: P.parsearMensajePago('#pago 3001234567') });
+  assert.deepStrictEqual([r.ok, r.cuenta.usuario, r.via], [true, 'alex97', 'telefono']);
+});
+
+test('dos cuentas con cartera y el mismo teléfono: ambiguo, pide el usuario', () => {
+  const usuarios = [...USUARIOS, { usuario: 'alex2', nombre: 'Alex Gómez', rol: 'propietario', phone: '3001234567', conjunto: 'Villa Mayra' }];
+  const r = M.identificarPagador({ usuarios, conjunto: 'Villa Mayra', parseado: P.parsearMensajePago('#pago nov'), telefonoRemitente: '573001234567' });
   assert.strictEqual(r.motivo, 'ambiguo');
+  assert.match(M.MENSAJE_MATCH.ambiguo, /usuario/);
 });
 
 test('nombre corto para la confirmación', () => {
@@ -260,13 +268,11 @@ test('sin lectura de la IA o sin cuenta del conjunto configurada: no se registra
   assert.match(r.respuesta, /llave Bre-B o cuenta de recaudo/);
 });
 
-test('documento en el grupo: registra pero sugiere usar usuario o teléfono', async () => {
-  const { svc } = armar();
+test('documento: no registra y pide usuario o teléfono', async () => {
+  const { svc, creados } = armar();
   const s = await svc.procesar(msg({ texto: '#pago Documento: 1020304050 nov' }));
-  assert.match(s.respuesta, /por privacidad/i);
-  const chat = await armar().svc.procesar(msg({ esGrupo: false, texto: '#pago Documento: 1020304050 nov' }));
-  assert.doesNotMatch(chat.respuesta, /privacidad/i);
-  assert.strictEqual(chat.reaccion, undefined);
+  assert.deepStrictEqual([s.estado, creados.length], ['rechazado', 0]);
+  assert.match(s.respuesta, /ya no registramos pagos con el número de documento/);
 });
 
 test('si createPayments rechaza (meses no seguidos) se informa', async () => {
@@ -375,27 +381,20 @@ test('filtro de destino: solo comprobantes a la llave o cuentas del conjunto', (
   assert.strictEqual(D.filtroDestino({ ...ok, destinatarioCorrecto: false }).motivo, 'destino_distinto');
 });
 
-test('identifica por la unidad; desempata por teléfono o nombre; el inquilino que envía queda como pagador', () => {
+test('la unidad escrita no identifica: solo el teléfono que envía o el usuario', () => {
   const us = [
     { usuario: 'jl', nombre: 'José Luis Romero', rol: 'propietario', phone: '3001111111', conjunto: 'Villa Maira', parcela: '16B' },
-    { usuario: 'al', nombre: 'Alfredo Sánchez', rol: 'propietario', phone: '3002222222', conjunto: 'Villa Maira', parcela: 'Parcela 15' },
-    { usuario: 'al2', nombre: 'Marta Ruiz', rol: 'propietario', phone: '3003333333', conjunto: 'Villa Maira', parcela: 'Parcela 15' },
     { usuario: 'inq', nombre: 'Inquilino', rol: 'inquilino', phone: '3004444444', conjunto: 'Villa Maira', parcela: '16B', inquilino: { propietario: 'jl', pagaAdministracion: true, inicio: '2026-01-01', fin: '2099-12-31' } },
-    { usuario: 'viejo', nombre: 'Ex dueño', rol: 'desactivado', phone: '', conjunto: 'Villa Maira', parcela: '16B' },
   ];
   const id = (texto, tel) => M.identificarPagador({ usuarios: us, conjunto: 'Villa Maira', parseado: P.parsearMensajeLibre(texto), telefonoRemitente: tel, texto });
-  const a = id('Pago admon parcela 16B José Luis Romero diciembre', '573009999999');
-  assert.deepStrictEqual([a.ok, a.cuenta.usuario, a.via, a.confirmado, a.enviadoPorOtro], [true, 'jl', 'unidad', true, true]);
-  const b = id('parcela 16B dic', '573009999999');
-  assert.deepStrictEqual([b.ok, b.cuenta.usuario, b.confirmado], [true, 'jl', false]);
-  // Dos propietarios en la parcela 15: el nombre escrito desempata; sin nombre ni teléfono, ambiguo.
-  assert.strictEqual(id('Pago Diciembre Alfredo Sanchez Parcela 15', '').cuenta.usuario, 'al');
-  assert.strictEqual(id('Pago Diciembre parcela 15', '573003333333').cuenta.usuario, 'al2');
-  assert.deepStrictEqual(id('Pago Diciembre parcela 15', ''), { ok: false, motivo: 'ambiguo' });
+  // Parcela y nombre escritos desde un celular desconocido: no se asigna a nadie.
+  assert.deepStrictEqual(id('Pago admon parcela 16B José Luis Romero diciembre', '573009999999'), { ok: false, motivo: 'sin_identificador' });
+  // Desde el celular del propietario, sí (por el teléfono, no por la parcela).
+  const a = id('parcela 16B dic', '573001111111');
+  assert.deepStrictEqual([a.ok, a.cuenta.usuario, a.via], [true, 'jl', 'remitente']);
   // El inquilino habilitado que envía: la cuenta es la del propietario y él queda como quien pagó.
   const c = id('parcela 16B dic', '573004444444');
   assert.deepStrictEqual([c.cuenta.usuario, c.persona.usuario, c.pagadoPor.usuario, c.enviadoPorOtro], ['jl', 'inq', 'inq', false]);
-  assert.deepStrictEqual(id('parcela 99 dic', ''), { ok: false, motivo: 'unidad_no_encontrada' });
 });
 
 function armarGrupo(ia) {
@@ -403,16 +402,28 @@ function armarGrupo(ia) {
   r.fb.data.mirror.usuarios.j = { usuario: 'jl', nombre: 'José Luis Romero', rol: 'propietario', phone: '3001111111', conjunto: 'Villa Mayra', parcela: '16B' };
   return r;
 }
-const libre = (o = {}) => msg({ texto: 'Pago admon parcela 16B villa maira2 José Luis Romero mes de diciembre', telefono: '573009999999', ...o });
+const libre = (o = {}) => msg({ texto: 'Pago admon parcela 16B villa maira2 José Luis Romero mes de diciembre', telefono: '573001111111', ...o });
 
-test('grupo, texto libre a la cuenta del conjunto: registra por la unidad', async () => {
+test('grupo, texto libre desde el celular del propietario: registra por el teléfono', async () => {
   const { svc, creados, fb } = armarGrupo();
   const s = await svc.procesar(libre());
   assert.deepStrictEqual([s.estado, s.reaccion], ['registrado', '✅']);
   assert.deepStrictEqual([creados[0].usuario, creados[0].estado, creados[0].periodos], ['jl', 'Pendiente', [{ mes: 'Diciembre', anio: 2026 }]]);
-  assert.match(creados[0].referencia, /por unidad 16B · op 8439527303$/);
+  assert.match(creados[0].referencia, /desde \+573001111111 · op 8439527303$/);
   const reg = fb.data.wsp_pagos.registros['villa mayra'].M1;
-  assert.deepStrictEqual([reg.via, reg.numOp], ['unidad', '8439527303']);
+  assert.deepStrictEqual([reg.via, reg.numOp], ['remitente', '8439527303']);
+});
+
+test('grupo, parcela escrita desde un celular no registrado: no lo asigna y pide el usuario', async () => {
+  const { svc, creados } = armarGrupo();
+  const s = await svc.procesar(libre({ telefono: '573009999999' }));
+  assert.deepStrictEqual([s.estado, creados.length, s.reaccion], ['rechazado', 0, '❓']);
+  assert.match(s.respuesta, /este celular no está registrado en GoPase/);
+  assert.match(s.respuesta, /#pago Usuario: tu_usuario diciembre/);
+  // Respondiendo con el usuario, se registra.
+  const r = await svc.procesar(msg({ id: 'M2', texto: '#pago Usuario: jl dic', telefono: '573009999999' }));
+  assert.deepStrictEqual([r.estado, creados[0].usuario], ['registrado', 'jl']);
+  assert.match(creados[0].referencia, /por usuario jl/);
 });
 
 test('grupo, texto libre a otra cuenta o una foto cualquiera: se ignora sin responder', async () => {
@@ -430,11 +441,11 @@ test('grupo, texto libre a otra cuenta o una foto cualquiera: se ignora sin resp
   assert.match(priv.respuesta, /no es a la llave o cuenta del conjunto/);
 });
 
-test('texto libre sin unidad ni teléfono conocido: pide la parcela y el mes', async () => {
+test('texto libre desde un teléfono desconocido: pide el usuario', async () => {
   const { svc, creados } = armarGrupo();
-  const s = await svc.procesar(libre({ texto: 'pago de diciembre' }));
+  const s = await svc.procesar(libre({ texto: 'pago de diciembre', telefono: '573009999999' }));
   assert.deepStrictEqual([s.estado, creados.length], ['rechazado', 0]);
-  assert.match(s.respuesta, /Recibimos tu comprobante de \$60\.000, pero no sé de qué unidad es/);
+  assert.match(s.respuesta, /Recibimos tu comprobante de \$60\.000, pero este celular no está registrado/);
 });
 
 test('sin mes en el texto: se toma del concepto del comprobante', async () => {

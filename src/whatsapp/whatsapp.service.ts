@@ -1727,7 +1727,7 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
    * la IA. Un texto suelto no se procesa, salvo:
    *  - el texto que el mismo remitente manda justo después de una foto/PDF sin
    *    pie (p. ej. "Lote 59 diciembre"): se usa como descripción de ese archivo;
-   *  - la respuesta (cita) a un comprobante con la unidad o el mes.
+   *  - la respuesta (cita) a un comprobante con #pago, la unidad o el mes.
    * Un archivo sin pie espera unos segundos ese texto antes de procesarse.
    */
   private async entregarEntrante(session: WhatsappSession, msg: any): Promise<void> {
@@ -1780,9 +1780,10 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
       this.comprobantesPendientes.delete(kPend);
       return pend.procesar(texto);
     }
-    // Respuesta a un comprobante con la unidad o el mes (un "gracias" no cuenta).
+    // Respuesta a un comprobante con #pago, la unidad o el mes (un "gracias" no
+    // cuenta). Con #pago basta el usuario: «#pago Usuario: fausto.m».
     const p = parsearMensajeLibre(texto);
-    const citada = p.unidad?.length || p.meses.length > 0 ? imagenCitada(m, chatJid) : null;
+    const citada = /#\s?pago\b/i.test(texto) || p.unidad?.length || p.meses.length > 0 ? imagenCitada(m, chatJid) : null;
     if (citada) return this.procesarComprobante(base, citada, 'citada', texto, msg);
 
     // Texto suelto: no se procesa. Solo la inducción, si está activa.

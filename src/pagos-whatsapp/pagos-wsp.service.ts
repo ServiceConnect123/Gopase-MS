@@ -14,7 +14,7 @@ import { filtroDestino } from './pagos-wsp.destino';
 /**
  * Pagos por WhatsApp: el número vinculado del conjunto lee las fotos de
  * comprobantes (en el grupo configurado y/o en su chat), con #pago o con texto
- * libre ("Pago admon parcela 16B diciembre"), y crea el pago "Pendiente" (en
+ * libre ("Pago admon diciembre"), y crea el pago "Pendiente" (en
  * revisión) a nombre del propietario identificado. Nunca confirma un pago: el
  * admin lo valida en Pagos, como los de la app.
  *
@@ -340,13 +340,14 @@ export class PagosWspService implements OnModuleInit {
       return { estado: 'duplicado', respuesta: 'Ese pago (mismo número de operación) ya se había registrado. No lo volví a registrar.', reaccion: m.esGrupo ? '🔁' : undefined };
     }
 
-    // ¿Quién paga? (usuario/documento/teléfono escritos, la unidad, o el teléfono que envía)
+    // ¿Quién paga? Solo el usuario o el teléfono escritos, o el teléfono que envía.
+    // La parcela escrita no identifica (se repite entre sectores y cualquiera la escribe).
     const usuarios = conPropietario(((await this.firebase.liveValues<any>('mirror/usuarios')) || []) as any[]);
     const match = identificarPagador({ usuarios, conjunto: m.conjunto, parseado, telefonoRemitente: m.telefono, texto: m.texto });
     if (!match.ok) {
       await registrar('rechazado', { motivo: match.motivo, hash, numOp });
       const respuesta = !conMarca && match.motivo === 'sin_identificador'
-        ? `Recibimos tu comprobante${ia.monto ? ` de ${pesos(Number(ia.monto))}` : ''}, pero no sé de qué unidad es. Responde a la foto con tu parcela y el mes, por ejemplo: *Parcela 16B – diciembre*.`
+        ? `Recibimos tu comprobante${ia.monto ? ` de ${pesos(Number(ia.monto))}` : ''}, pero este celular no está registrado en GoPase y no sé de quién es el pago. Responde a la foto con tu usuario de GoPase y el mes, por ejemplo: *#pago Usuario: tu_usuario diciembre*.`
         : MENSAJE_MATCH[match.motivo];
       return { estado: 'rechazado', respuesta, reaccion: m.esGrupo ? '❓' : undefined };
     }
@@ -376,10 +377,8 @@ export class PagosWspService implements OnModuleInit {
     const nombreArchivo = `comprobante_${cuenta}_${per.periodos.map((p) => p.mes).join('-')}_${per.periodos[0].anio}_wsp_${Date.now()}.jpg`;
     const subida = await this.drive.uploadImage(base64, nombreArchivo, secrets?.driveFolderId || '').catch(() => ({ success: false }) as any);
     const viaFoto = m.imagenOrigen === 'citada' ? ' (respuesta a la foto)' : m.imagenOrigen === 'anterior' ? ' (foto enviada antes)' : '';
-    const porUnidad = match.via === 'unidad'
-      ? ` · por unidad ${match.cuenta.parcela || ''}${match.confirmado ? '' : ' (sin coincidencia de nombre ni teléfono: revisar)'}`
-      : '';
-    const nota = `WhatsApp ${origen} desde +57${normTelefono(m.telefono) || '?'}${viaFoto}${porUnidad}${numOp ? ` · op ${numOp}` : ''}`;
+    const porDato = match.via === 'usuario' ? ` · por usuario ${match.cuenta.usuario}` : match.via === 'telefono' ? ' · por teléfono escrito' : '';
+    const nota = `WhatsApp ${origen} desde +57${normTelefono(m.telefono) || '?'}${viaFoto}${porDato}${numOp ? ` · op ${numOp}` : ''}`;
     const referencia = `${subida?.success && subida.directLink ? `IMG:${subida.directLink} | ` : ''}${nota}${flags.length ? ` [AI:${flags.join(',')}]` : ''}`;
     const porMes = valor ? Math.round(valor / per.periodos.length) : pagables.cuota || 0;
 
@@ -413,9 +412,8 @@ export class PagosWspService implements OnModuleInit {
 
     const quien = `${nombreCorto(match.cuenta.nombre)}${match.cuenta.parcela ? ` · ${match.cuenta.parcela}` : ''}`;
     const avisos = flags.includes('MONTO') ? `\n⚠️ El valor escrito no coincide con el del comprobante (${pesos(detectado)}).` : '';
-    const sugerencia = m.esGrupo && match.via === 'documento' ? '\n\nPor privacidad, en el grupo usa tu usuario o teléfono en vez del documento.' : '';
     const firma = m.esGrupo ? '' : FIRMA_REDES;
-    const respuesta = `✅ Recibimos tu pago de ${listaMeses(per.periodos)} por ${pesos(total)} (${quien}). Queda en revisión de la administración.${avisos}${sugerencia}${firma}`;
+    const respuesta = `✅ Recibimos tu pago de ${listaMeses(per.periodos)} por ${pesos(total)} (${quien}). Queda en revisión de la administración.${avisos}${firma}`;
 
     const telTitular = normTelefono(match.cuenta.phone || match.cuenta.telefono);
     const aviso =
