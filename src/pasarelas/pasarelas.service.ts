@@ -27,6 +27,7 @@ import { randomBytes } from 'crypto';
 import { FirebaseService } from '../firebase/firebase.service';
 import { PaymentsService } from '../payments/payments.service';
 import { AppConfigService } from '../billing/app-config.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { frontendUrl } from '../common/app-env';
 import { cifradoDisponible, cifrar, descifrar } from './pasarela-crypto';
 import {
@@ -81,6 +82,7 @@ export class PasarelasService {
     private readonly payments: PaymentsService,
     private readonly appConfig: AppConfigService,
     private readonly config: ConfigService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   private secreto(): string {
@@ -703,7 +705,8 @@ export class PasarelasService {
     if (!(await this.reservarRef(proveedor, referencia, invoice))) {
       return { success: false, message: 'Esa referencia de pago ya se usó en otro cobro.' };
     }
-    const nota = `${NOMBRE_PROVEEDOR[proveedor]} ref ${referencia} (${invoice})`;
+    // Es la referencia que sale en el recibo: pasarela + referencia de la transacción.
+    const nota = `${NOMBRE_PROVEEDOR[proveedor]} · ref ${referencia}`;
     if (cobro.estado === 'cancelado' || cobro.estado === 'rechazado') {
       // El pago llegó después de liberar los meses: se vuelven a crear, ya confirmados.
       const nuevos = await this.payments.createPayments({
@@ -716,12 +719,51 @@ export class PasarelasService {
         return { success: false, message: `El pago llegó, pero no pudimos registrarlo: ${nuevos.message}. Avísale a la administración.` };
       }
       await this.db().ref(`${COBROS}/${safeKey(invoice)}`).update({ estado: 'confirmado', ref: referencia, pagoIds: nuevos.ids, confirmadoEn: new Date().toISOString() });
+      this.enviarRecibo(invoice, nuevos.ids, cobro);
       return { success: true, estado: 'confirmado', message: 'Pago aprobado. Ya quedaste al día.' };
     }
     await Promise.all(cobro.pagoIds.map((id) => this.payments.updatePayment(id, { estado: 'Confirmado', referencia: nota } as any)));
     await this.db().ref(`${COBROS}/${safeKey(invoice)}`).update({ estado: 'confirmado', ref: referencia, confirmadoEn: new Date().toISOString() });
     this.logger.log(`[pasarelas] ${cobro.conjuntoKey} cobro ${invoice} confirmado (${proveedor} ${referencia}).`);
+    this.enviarRecibo(invoice, cobro.pagoIds, cobro);
     return { success: true, estado: 'confirmado', message: 'Pago aprobado. Ya quedaste al día.' };
+  }
+
+  /**
+   * Envía el recibo del pago (con la referencia de la pasarela) por el WhatsApp
+   * del conjunto, si el propietario tiene teléfono registrado. Una sola vez por
+   * cobro. No bloquea la confirmación: si falla, queda anotado en el cobro y el
+   * administrador puede reenviarlo desde Pagos.
+   */
+  private enviarRecibo(invoice: string, pagoIds: string[], cobro: Cobro): void {
+    const ref = this.db().ref(`${COBROS}/${safeKey(invoice)}/recibo`);
+    void (async () => {
+      // Reserva: si dos confirmaciones llegan juntas (navegador y aviso), solo una envía.
+      const t = await ref.transaction((actual: any) => (actual ? undefined : { estado: 'enviando', at: new Date().toISOString() }));
+      if (!t.committed) return;
+      try {
+        const r = await this.payments.buildReceiptData(pagoIds);
+        if (!r.ok) throw new Error(r.message);
+        const usuarios = (await this.firebase.liveVal<Record<string, any>>('mirror/usuarios')) || {};
+        const u = usuarios[safeKey(r.usuario)] || {};
+        const telefono = String(u.phone ?? u.telefono ?? '').trim();
+        if (telefono.replace(/\D/g, '').length < 10) {
+          await ref.set({ estado: 'sin_telefono', at: new Date().toISOString() });
+          return;
+        }
+        const nombre = String(u.nombre || r.usuario).split(' ')[0];
+        const meses = cobro.periodos.length;
+        const total = new Intl.NumberFormat('es-CO').format(cobro.monto);
+        const caption = `Hola ${nombre}, recibimos tu pago en línea de *${meses > 1 ? `${meses} meses` : `Administración ${cobro.periodos[0]?.mes} ${cobro.periodos[0]?.anio}`}* por *$ ${total}*. ` +
+          `Ya quedaste al día. Referencia: ${r.data.referencia || invoice}. Conjunto ${r.conjunto}.`;
+        const envio = await this.notifications.sendReceipt({ telefono, caption, receipt: r.data, conjunto: r.conjunto });
+        await ref.set({ estado: envio.ok ? 'enviado' : 'fallo', detalle: envio.message, at: new Date().toISOString() });
+        if (!envio.ok) this.logger.warn(`[pasarelas] recibo ${invoice} no enviado: ${envio.message}`);
+      } catch (e: any) {
+        await ref.set({ estado: 'fallo', detalle: String(e?.message || e).slice(0, 200), at: new Date().toISOString() }).catch(() => undefined);
+        this.logger.warn(`[pasarelas] recibo ${invoice}: ${e?.message}`);
+      }
+    })().catch(() => undefined);
   }
 
   // ---------------------------------------------------------------------------

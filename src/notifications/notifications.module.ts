@@ -12,5 +12,6 @@ import { WhatsappModule } from '../whatsapp/whatsapp.module';
   imports: [FirebaseModule, AuthModule, WhatsappModule, PaymentsModule],
   controllers: [NotificationsController],
   providers: [NotificationsService, PendingPaymentsRepository, WspQueueService],
+  exports: [NotificationsService],
 })
 export class NotificationsModule {}
