@@ -67,7 +67,7 @@ test('el administrador nunca ve llaves privadas; los residentes solo ven si hay 
     historial: { a: { accion: 'Conectada', por: 'admin', at: '2026-12-09T10:00:00Z' }, b: { accion: 'Desconectada', por: 'admin', at: '2026-12-01T10:00:00Z' } },
   };
   const admin = r.estadoParaAdmin(reg);
-  assert.strictEqual(admin.privateKey, '••••••••f3c5');
+  assert.ok(admin.campos.some((c) => c.valor === '••••••••f3c5'));
   assert.ok(!JSON.stringify(admin).includes(LLAVES.privateKey));
   assert.ok(!JSON.stringify(admin).includes('v1:x:y:z'));
   assert.strictEqual(admin.historial[0].accion, 'Conectada', 'lo más reciente primero');
@@ -75,4 +75,76 @@ test('el administrador nunca ve llaves privadas; los residentes solo ven si hay 
   assert.strictEqual(r.estadoPublico({ ...reg, modo: 'test' }).activa, false);
   assert.strictEqual(r.estadoPublico({ ...reg, activa: false }).activa, false);
   assert.strictEqual(r.estadoPublico(null).activa, false);
+  const mp = r.estadoParaAdmin({ proveedor: 'mercadopago', modo: 'prod', activa: true, cuentaId: '998877', secretos: 'v1:a:b:c' });
+  assert.deepStrictEqual(mp.campos.map((c) => c.valor), ['ID 998877', 'Crear cobros']);
+});
+
+// ----------------------------- Wompi -----------------------------
+const WOMPI = {
+  publicKey: 'pub_prod_Abc123Def456Ghi789',
+  privateKey: 'prv_prod_Xyz987Wvu654Tsr321',
+  integrity: 'prod_integrity_Z5mMke9x0k8gpErbDqwrJXMqsI6SFli6',
+  events: 'prod_events_Qwe123Rty456Uio789',
+};
+
+test('Wompi: las cuatro llaves con su prefijo y del mismo ambiente', () => {
+  assert.deepStrictEqual(r.validarLlavesWompi(r.normalizarLlavesWompi({ ...WOMPI, events: ` ${WOMPI.events} ` })), { ok: true, errores: {} });
+  const mezcla = r.validarLlavesWompi({ ...WOMPI, privateKey: 'prv_test_Xyz987Wvu654Tsr321' });
+  assert.match(mezcla.errores.privateKey, /otro ambiente/);
+  const cambiadas = r.validarLlavesWompi({ ...WOMPI, publicKey: WOMPI.privateKey, privateKey: WOMPI.publicKey });
+  assert.match(cambiadas.errores.publicKey, /pub_prod_/);
+  assert.match(r.validarLlavesWompi({ ...WOMPI, integrity: '' }).errores.integrity, /Falta/);
+  assert.strictEqual(r.modoWompi('pub_test_abc'), 'test');
+  assert.strictEqual(r.modoWompi(WOMPI.publicKey), 'prod');
+});
+
+test('Wompi: firma de integridad igual al ejemplo de su documentación', () => {
+  assert.strictEqual(
+    r.firmaIntegridadWompi('sk8-438k4-xmxm392-sn2m', 2490000, 'COP', WOMPI.integrity),
+    '37c8407747e595535433ef8f6a811d853cd943046624a0ec04662b17bbf33bf5',
+  );
+});
+
+test('Wompi: el evento solo vale con el checksum del secreto de eventos del conjunto', () => {
+  const crypto = require('crypto');
+  const body = {
+    event: 'transaction.updated',
+    data: { transaction: { id: '1234-1610641025-49201', status: 'APPROVED', amount_in_cents: 4490000, reference: 'GPABC' } },
+    signature: { properties: ['transaction.id', 'transaction.status', 'transaction.amount_in_cents'] },
+    timestamp: 1530291411,
+  };
+  body.signature.checksum = crypto.createHash('sha256')
+    .update(`1234-1610641025-49201APPROVED44900001530291411${WOMPI.events}`).digest('hex').toUpperCase();
+  assert.strictEqual(r.eventoWompiValido(body, WOMPI.events), true, 'mayúsculas o minúsculas da igual');
+  assert.strictEqual(r.eventoWompiValido(body, 'prod_events_otro'), false, 'otro secreto');
+  const alterado = JSON.parse(JSON.stringify(body));
+  alterado.data.transaction.amount_in_cents = 100;
+  assert.strictEqual(r.eventoWompiValido(alterado, WOMPI.events), false, 'monto alterado');
+  assert.strictEqual(r.eventoWompiValido({ ...body, signature: { ...body.signature, checksum: '' } }, WOMPI.events, body.signature.checksum), true, 'checksum en el header');
+});
+
+test('estados de Wompi y Mercado Pago: aprobado confirma; rechazado libera; pendiente espera', () => {
+  const cobro = { conjuntoKey: 'conj1', invoice: 'GPABC', monto: 44900 };
+  assert.strictEqual(r.decidirPago({ estado: 'approved', monto: 44900, extra2: 'GPABC' }, cobro, '').accion, 'confirmar');
+  for (const e of ['declined', 'voided', 'error', 'rejected', 'cancelled', 'refunded', 'charged_back']) {
+    assert.strictEqual(r.decidirPago({ estado: e, monto: 44900, extra2: 'GPABC' }, cobro, '').accion, 'rechazar', e);
+  }
+  for (const e of ['pending', 'in_process', 'authorized']) {
+    assert.strictEqual(r.decidirPago({ estado: e, monto: 44900, extra2: 'GPABC' }, cobro, '').accion, 'esperar', e);
+  }
+  // Mercado Pago: el pago debe llegar a la cuenta conectada (collector_id).
+  assert.strictEqual(r.decidirPago({ estado: 'approved', monto: 44900, extra2: 'GPABC', customerId: '111' }, cobro, '998877').accion, 'invalido');
+});
+
+// ----------------------------- Mercado Pago -----------------------------
+test('Mercado Pago: URL de autorización y renovación del permiso', () => {
+  const u = new URL(r.urlAutorizacionMP('123', 'https://api.gopase.co/pasarelas/mercadopago/oauth/callback', 'abc'));
+  assert.strictEqual(u.searchParams.get('client_id'), '123');
+  assert.strictEqual(u.searchParams.get('response_type'), 'code');
+  assert.strictEqual(u.searchParams.get('state'), 'abc');
+  assert.strictEqual(u.searchParams.get('redirect_uri'), 'https://api.gopase.co/pasarelas/mercadopago/oauth/callback');
+  const ahora = Date.parse('2026-12-09T00:00:00Z');
+  assert.strictEqual(r.mpPorVencer('2026-12-20T00:00:00Z', ahora), true);
+  assert.strictEqual(r.mpPorVencer('2027-06-01T00:00:00Z', ahora), false);
+  assert.strictEqual(r.mpPorVencer('', ahora), false);
 });

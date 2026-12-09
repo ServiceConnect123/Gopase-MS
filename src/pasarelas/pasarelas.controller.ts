@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, ForbiddenException, Get, Param, Post, Put, Query, Req } from '@nestjs/common';
+import { Body, Controller, Delete, ForbiddenException, Get, Headers, HttpCode, Param, Post, Put, Query, Req, Res } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { FirebaseService } from '../firebase/firebase.service';
 import { Public } from '../auth/public.decorator';
@@ -60,6 +60,21 @@ export class PasarelasController {
     return this.pasarelas.desconectar(conjunto, this.quien(req));
   }
 
+  @ApiOperation({ summary: 'URL de Mercado Pago para que el administrador autorice a Gopase (OAuth).' })
+  @Get('mercadopago/conectar')
+  async conectarMercadoPago(@Req() req: any, @Query('conjunto') conjunto: string) {
+    await this.soloAdmin(req, conjunto);
+    return this.pasarelas.urlConectarMercadoPago(conjunto, this.quien(req));
+  }
+
+  @ApiOperation({ summary: 'Vuelta desde Mercado Pago tras autorizar. Público: el navegador llega aquí desde Mercado Pago.' })
+  @Public()
+  @Get('mercadopago/oauth/callback')
+  async callbackMercadoPago(@Query('code') code: string, @Query('state') state: string, @Res() res: any) {
+    const destino = await this.pasarelas.callbackMercadoPago(String(code || ''), String(state || ''));
+    return res.redirect(302, destino);
+  }
+
   @ApiOperation({ summary: 'Si los residentes del conjunto pueden pagar en línea.' })
   @Get('publico')
   async publico(@Req() req: any, @Query('conjunto') conjunto: string) {
@@ -104,6 +119,24 @@ export class PasarelasController {
     if (!cobro) return { success: false, message: 'No encontramos ese cobro.' };
     await assertPuedeVerCuenta(req, this.firebase, cobro.usuario);
     return this.pasarelas.cancelar(invoice);
+  }
+
+  @ApiOperation({ summary: 'Evento de Wompi (respaldo). Público; exige el checksum del secreto de eventos del conjunto.' })
+  @Public()
+  @HttpCode(200)
+  @Post('wompi/eventos/:conjuntoKey')
+  async eventoWompi(@Param('conjuntoKey') conjuntoKey: string, @Body() body: any, @Headers('x-event-checksum') checksum?: string) {
+    return this.pasarelas.eventoWompi(conjuntoKey, body || {}, checksum);
+  }
+
+  @ApiOperation({ summary: 'Aviso de Mercado Pago (respaldo). Público; el pago se consulta con el permiso del conjunto.' })
+  @Public()
+  @HttpCode(200)
+  @Post('mercadopago/webhook/:conjuntoKey')
+  async avisoMercadoPago(@Param('conjuntoKey') conjuntoKey: string, @Body() body: any, @Query() q: any) {
+    const tipo = String(body?.type || body?.topic || q?.type || q?.topic || '');
+    const id = String(body?.data?.id || q?.['data.id'] || q?.id || '');
+    return this.pasarelas.avisoMercadoPago(conjuntoKey, tipo, id);
   }
 
   @ApiOperation({ summary: 'Aviso de ePayco (respaldo). Público: lo llama ePayco; exige la firma del conjunto.' })
