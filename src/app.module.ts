@@ -28,6 +28,7 @@ import { AnunciosModule } from './anuncios/anuncios.module';
 import { AgenteModule } from './agente/agente.module';
 import { PagosWspModule } from './pagos-whatsapp/pagos-wsp.module';
 import { BillingModule } from './billing/billing.module';
+import { PasarelasModule } from './pasarelas/pasarelas.module';
 import { PlansModule } from './plans/plans.module';
 import { TenantsModule } from './tenants/tenants.module';
 import { StaysModule } from './stays/stays.module';
@@ -127,6 +128,7 @@ import { auditEnv } from './common/app-env';
     PagosWspModule,
     AgenteModule,
     BillingModule,
+    PasarelasModule,
     PlansModule,
     TenantsModule,
     StaysModule,
