@@ -57,7 +57,11 @@ export class AgreementsService {
       await this.firebase.db().ref(`${MIRROR_VERIFICABLES}/${codigo.replace('-', '')}`).set({ tipo: 'acuerdo', id });
     }
     const url = `${frontendUrl(this.config?.get<string>('FRONTEND_URL'))}/verificar/${codigo}`;
-    const fa = a.firmaAdministracion || {};
+    // Acuerdos anteriores a los documentos: la firma vigente de la administración.
+    const firmaMarcaVigente = !!marca.firma && !!marca.firmaNombre && marca.firmaNombre === marca.firmanteNombre;
+    const fa = a.firmaAdministracion || (firmaMarcaVigente
+      ? { nombre: marca.firmanteNombre, cargo: marca.firmanteCargo, documento: marca.firmanteDocumento, imagen: marca.firma, fecha: marca.firmaEn }
+      : {});
     const fp = a.firmaPropietario || null;
     const cuotas = (Array.isArray(a.cuotas) ? a.cuotas : []).map((c: any, i: number) => ({
       n: Number(c?.n) || i + 1, fechaVencimiento: String(c?.fechaVencimiento || ''), monto: Number(c?.monto) || 0,
@@ -91,6 +95,13 @@ export class AgreementsService {
         fecha: String(fa.fecha || ''),
       },
       propietarioFirma: fp?.fecha ? { firma: await imagenDeDataUrl(fp.imagen, 600), fecha: String(fp.fecha) } : null,
+      aceptacion: fp?.fecha
+        ? null
+        : String(a.firmaUrl || '').trim()
+          ? { medio: 'papel' }
+          : a.requiereFirma !== true && ['aceptado', 'en_revision'].includes(String(a.abonoInicialEstado || ''))
+            ? { medio: 'app', fecha: String(a.fechaAceptacion || '') }
+            : null,
       qr: modulosQr(url),
       urlVerificacion: url.replace(/^https?:\/\//, ''),
     });

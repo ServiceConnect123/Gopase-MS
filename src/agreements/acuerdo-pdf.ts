@@ -31,6 +31,8 @@ export interface DatosAcuerdoPdf {
   adicionales?: string;
   admin: { nombre: string; cargo: string; documento?: string; firma?: ImagenPdf | null; fecha?: string };
   propietarioFirma?: { firma?: ImagenPdf | null; fecha: string } | null;
+  /** Acuerdos que no se firman en la app: aceptado en la app sin firma (antiguos) o firmado en papel. */
+  aceptacion?: { medio: 'papel' | 'app'; fecha?: string } | null;
   qr: boolean[][];
   urlVerificacion: string;
   moneda?: (n: number) => string;
@@ -69,20 +71,22 @@ export function pdfAcuerdo(d: DatosAcuerdoPdf): Buffer {
   const doc = new PdfDoc({ ancho: W, alto: H, fuentes: [R, S, B], titulo: `Acuerdo de pago ${d.numero} · ${d.conjunto}` });
   const L = 62, Rr = W - 62, ancho = Rr - L, ABAJO = 76;
   const firmado = !!d.propietarioFirma?.fecha;
+  const aceptado = firmado || !!d.aceptacion;
+  const num = d.numero ? ` ${d.numero}` : '';
   let y = 0;
 
   const marco = () => {
     doc.roundRect(30, 30, W - 60, H - 60, 5, { stroke: P, grosor: 1.5 });
     doc.roundRect(35, 35, W - 70, H - 70, 3, { stroke: hex('#C7D2E3'), grosor: 0.75 });
     doc.linea(L, 66, Rr, 66, C.lineaSuave, 0.75);
-    doc.texto(L, 54, `Acuerdo ${d.numero} · verifica con el código ${d.codigo}`, R, 8, C.tenue);
+    doc.texto(L, 54, `Acuerdo${num} · verifica con el código ${d.codigo}`, R, 8, C.tenue);
     doc.texto(Rr, 54, `Página ${doc.numeroPagina}`, S, 8, P, 'der');
   };
   const nuevaPagina = () => {
     doc.nuevaPagina();
     marco();
     y = H - 62;
-    doc.texto(L, y - 10, doc.ajustar(`Acuerdo de pago ${d.numero} · ${d.conjunto}`, B, 10, ancho), B, 10, P);
+    doc.texto(L, y - 10, doc.ajustar(`Acuerdo de pago${num} · ${d.conjunto}`, B, 10, ancho), B, 10, P);
     y -= 26;
   };
   const asegurar = (alto: number) => { if (y - alto < ABAJO) nuevaPagina(); };
@@ -110,8 +114,10 @@ export function pdfAcuerdo(d: DatosAcuerdoPdf): Buffer {
 
   doc.texto(L, y - 9, 'DOCUMENTO DE', S, 9, C.tenue);
   doc.texto(L, y - 38, 'Acuerdo de pago', B, 28, P);
-  const sello = firmado ? 'FIRMADO POR AMBAS PARTES' : 'PENDIENTE DE FIRMA DEL PROPIETARIO';
-  const colorSello = firmado ? C.verde : C.ambar;
+  const sello = firmado ? 'FIRMADO POR AMBAS PARTES'
+    : d.aceptacion?.medio === 'papel' ? 'FIRMADO EN PAPEL'
+      : d.aceptacion ? 'ACEPTADO POR EL PROPIETARIO' : 'PENDIENTE DE FIRMA DEL PROPIETARIO';
+  const colorSello = aceptado ? C.verde : C.ambar;
   const ws = doc.ancho_(sello, B, 8.5) + 24;
   doc.roundRect(Rr - ws, y - 40, ws, 22, 11, { stroke: colorSello, grosor: 1.3 });
   doc.texto(Rr - ws / 2, y - 32, sello, B, 8.5, colorSello, 'centro');
@@ -250,7 +256,11 @@ export function pdfAcuerdo(d: DatosAcuerdoPdf): Buffer {
     ['Propietario', d.unidad, d.documento || ''].filter(Boolean).join(' · '),
     firmado
       ? `Leyó y aceptó las condiciones, y firmó electrónicamente en GoPase desde su cuenta @${d.usuario} el ${fechaHora(d.propietarioFirma!.fecha)}.`
-      : 'Pendiente: el propietario firma en GoPase al aceptar el acuerdo.',
+      : d.aceptacion?.medio === 'papel'
+        ? 'Firmó el acuerdo en papel; la administración guarda el soporte.'
+        : d.aceptacion
+          ? `Aceptó el acuerdo en GoPase desde su cuenta @${d.usuario}${d.aceptacion.fecha ? ` el ${fechaHora(d.aceptacion.fecha)}` : ''}.`
+          : 'Pendiente: el propietario firma en GoPase al aceptar el acuerdo.',
   );
   y -= 150;
 
