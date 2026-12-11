@@ -6,3 +6,4 @@ dist
 .gitignore
 README.md
 .DS_Store
+e2e-app

@@ -200,6 +200,17 @@ export class PropertiesService {
    * anteriores). Configurable por el admin; default 10. Acepta conjunto por id o
    * nombre. Se acota a 0..180.
    */
+  /** ¿El admin dejó que portería vea si los residentes están al día? */
+  async porteriaVeEstado(conjunto: string): Promise<boolean> {
+    try {
+      if (!this.firebase.isEnabled() || !String(conjunto || '').trim()) return false;
+      const found = await this.findConjunto(conjunto);
+      return found?.value?.porteriaVeEstado === true;
+    } catch {
+      return false;
+    }
+  }
+
   async getDiasGraciaPropietario(conjunto: string, fallback = 10): Promise<number> {
     try {
       if (!this.firebase.isEnabled() || !String(conjunto || '').trim()) return fallback;
@@ -249,6 +260,8 @@ export class PropertiesService {
     'descripcion', 'direccion', 'pais', 'departamento', 'ciudad',
     'cuotaMonto', 'moneda', 'llaveBreB',
     'adminUsuario', 'adminNombre', 'adminWhatsapp', 'notifActivo',
+    // Portería ve si cada residente está al día (nunca montos). Apagado por defecto.
+    'porteriaVeEstado',
   ] as const;
 
   /**
@@ -262,7 +275,7 @@ export class PropertiesService {
     if (!found) return null;
     const c = found.value || {};
     const out: Record<string, any> = { id: String(c.id ?? ''), nombre: c.nombre ?? '' };
-    this.ADMIN_FIELDS.forEach((f) => { out[f] = c[f] ?? (f === 'moneda' ? 'COP' : ''); });
+    this.ADMIN_FIELDS.forEach((f) => { out[f] = c[f] ?? (f === 'moneda' ? 'COP' : f === 'porteriaVeEstado' ? false : ''); });
     return out;
   }
 
@@ -278,7 +291,7 @@ export class PropertiesService {
     try {
       const patch: Record<string, any> = { _fbWrite: true };
       this.ADMIN_FIELDS.forEach((f) => {
-        if (dto[f] !== undefined) patch[f] = dto[f];
+        if (dto[f] !== undefined) patch[f] = f === 'porteriaVeEstado' ? dto[f] === true || dto[f] === 'true' : dto[f];
       });
       // Con métodos de recaudo configurados, la llave la administra el módulo de cuota.
       if (found.value?.metodosRecaudo && Object.keys(found.value.metodosRecaudo).length) delete patch.llaveBreB;

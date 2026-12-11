@@ -341,9 +341,11 @@ test('Inicio del vigilante incluye inquilinos vigentes con datos del propietario
     readCollection: async (c) => (c === 'usuarios' ? users : []),
     getAlDiaReport: async () => ({ propietarios: [{ usuario: 'carlos', alDia: true }], totalAlDia: 1, totalMora: 0 }),
   };
-  const svc = new HomeService({}, payments);
+  let verEstado = true;
+  const svc = new HomeService({}, payments, { porteriaVeEstado: async () => verEstado });
   svc.readReportesConTope = async () => [];
   const r = await svc.getDashboard({ role: 'vigilante', complex: 'Villa', username: 'vigi', year: Number(hoy.slice(0, 4)) });
+  assert.ok(r.usuarios.every((u) => !('paymentAmount' in u)), 'portería nunca recibe montos');
   const ana = r.usuarios.find((u) => u.username === 'ana');
   assert.ok(ana, 'el inquilino vigente aparece');
   assert.strictEqual(ana.tipo, 'inquilino');
@@ -354,7 +356,41 @@ test('Inicio del vigilante incluye inquilinos vigentes con datos del propietario
   assert.strictEqual(ana.placa1, 'KLM482');
   assert.ok(!r.usuarios.some((u) => u.username === 'luis'), 'con acceso retirado no aparece');
   assert.strictEqual(r.counts.total, 1, 'los conteos siguen siendo de propietarios');
+  // Con el permiso apagado: directorio sin estado.
+  verEstado = false;
+  const sin = await svc.getDashboard({ role: 'vigilante', complex: 'Villa', username: 'vigi', year: Number(hoy.slice(0, 4)) });
+  assert.strictEqual(sin.verEstado, false);
+  assert.ok(sin.usuarios.length && sin.usuarios.every((u) => u.paymentStatus === undefined));
+  assert.strictEqual(sin.counts.alDia + sin.counts.pendientes, 0);
+  assert.strictEqual(sin.vigilanteEnTurno.nombre, 'No asignado', 'sin minuta abierta ni reportes');
   // El admin no recibe inquilinos en esta lista.
   const a = await svc.getDashboard({ role: 'admin', complex: 'Villa', username: 'x', year: Number(hoy.slice(0, 4)) });
   assert.ok(!a.usuarios.some((u) => u.tipo === 'inquilino'));
+});
+
+// ---- Vigilante en turno: sale de la minuta abierta (Firebase), sin esperar a Sheets ----
+test('Inicio: vigilante en turno según la minuta abierta del conjunto', async () => {
+  const { HomeService } = require(path.join(__dirname, '../dist/home/home.service.js'));
+  const users = [
+    { usuario: 'vigi', nombre: 'Vigi Pérez', rol: 'vigilante', conjunto: 'Villa', phone: '3009998877' },
+    { usuario: 'otro', nombre: 'Otro', rol: 'vigilante', conjunto: 'Pinos' },
+  ];
+  const minutas = [
+    { id: 'minuta_1', conjunto: 'Villa', vigilante: 'viejo', vigilanteNombre: 'Viejo', estado: 'cerrada', fechaApertura: '2026-12-10T06:00:00Z' },
+    { id: 'minuta_2', conjunto: 'Villa', vigilante: 'vigi', vigilanteNombre: 'Vigi Pérez', estado: 'abierta', fechaApertura: '2026-12-11T06:00:00Z' },
+    { id: 'minuta_3', conjunto: 'Pinos', vigilante: 'otro', vigilanteNombre: 'Otro', estado: 'abierta', fechaApertura: '2026-12-11T07:00:00Z' },
+  ];
+  const payments = {
+    readCollection: async (c) => (c === 'usuarios' ? users : c === 'minutas' ? minutas : []),
+    datosDelAlcance: async () => ({ pagos: [], usuarios: users }),
+    getAlDiaReport: async () => ({ propietarios: [], totalAlDia: 0, totalMora: 0 }),
+  };
+  let sheetsLlamado = false;
+  const sheets = { read: async () => { sheetsLlamado = true; await new Promise((r) => setTimeout(r, 5000)); return []; } };
+  const svc = new HomeService(sheets, payments, { porteriaVeEstado: async () => false });
+  const t0 = Date.now();
+  const r = await svc.getDashboard({ role: 'admin', complex: 'Villa', username: 'adm', year: 2026 });
+  assert.ok(Date.now() - t0 < 1000, 'no espera a Sheets');
+  assert.deepStrictEqual(r.vigilanteEnTurno, { nombre: 'Vigi Pérez', phone: '3009998877' });
+  assert.ok(sheetsLlamado, 'Sheets se refresca en segundo plano');
 });

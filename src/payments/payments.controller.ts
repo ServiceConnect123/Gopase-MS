@@ -1,3 +1,4 @@
+import { filtrarListaPagos } from './lista-filtros.rules';
 import { PLANTILLAS_MORA } from './recordatorio-mora.rules';
 import {
   BadRequestException,
@@ -241,12 +242,15 @@ export class PaymentsController {
   @ApiQuery({ name: 'conjunto', required: false })
   @ApiQuery({ name: 'year', required: false, type: Number })
   @ApiQuery({ name: 'superAdmin', required: false, type: Boolean })
+  @ApiQuery({ name: 'estado', required: false, description: "'por_confirmar': solo pendientes y en proceso (lo que usa el Inicio)" })
   @Get('list')
   async list(
     @Req() req: any,
     @Query('conjunto') conjunto?: string,
     @Query('year') year?: string,
     @Query('superAdmin') superAdmin?: string,
+    @Query('estado') estado?: string,
+    @Query('recientesDias') recientesDias?: string,
   ) {
     const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, { sinResidentes: true });
     const data = await this.payments.getPaymentsList(
@@ -254,6 +258,11 @@ export class PaymentsController {
       year ? parseInt(year, 10) : new Date().getFullYear(),
       alcance.isSuperAdmin,
     );
+    // El Inicio solo cuenta los por confirmar y la campana solo usa los recientes:
+    // no hace falta mandar todos los pagos de todos los años.
+    if (estado || recientesDias) {
+      return { success: true, data: filtrarListaPagos(data as any[], { estado: String(estado || ''), recientesDias: Number(recientesDias) }) };
+    }
     return { success: true, data };
   }
 
@@ -372,7 +381,9 @@ export class PaymentsController {
   @Get('debtors-mora')
   async debtorsMora(@Req() req: any, @Query('conjunto') conjunto?: string) {
     const alcance = await alcanceDePagos(req, this.firebase, { conjunto }, { soloPersonal: true });
-    const data = await this.payments.getDeudoresMora(alcance.conjunto);
+    // La lista muestra a TODOS los deudores; quien no tiene celular sale con
+    // sinWhatsapp (antes desaparecía y la cifra no cuadraba con Pagos).
+    const data = await this.payments.getDeudoresMora(alcance.conjunto, { onlyWithPhone: false });
     return { success: true, data, plantillas: PLANTILLAS_MORA };
   }
 

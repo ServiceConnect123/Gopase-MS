@@ -18,6 +18,7 @@ import { EventsModule } from './events/events.module';
 import { AgreementsModule } from './agreements/agreements.module';
 import { BenefitsModule } from './agreements/benefits.module';
 import { GuestsModule } from './guests/guests.module';
+import { RecuperarModule } from './recuperar/recuperar.module';
 import { FundsModule } from './funds/funds.module';
 import { PqrsModule } from './pqrs/pqrs.module';
 import { SoporteModule } from './soporte/soporte.module';
@@ -118,6 +119,7 @@ import { auditEnv } from './common/app-env';
     AgreementsModule,
     BenefitsModule,
     GuestsModule,
+    RecuperarModule,
     FundsModule,
     PqrsModule,
     SoporteModule,

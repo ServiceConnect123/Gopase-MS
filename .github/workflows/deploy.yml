@@ -235,3 +235,53 @@ jobs:
           done
           echo "::error::Timeout esperando que Render deje el deploy en 'live'."
           exit 1
+
+  # ==========================================================================
+  # Pruebas e2e de la app contra QA, cuando el backend de QA ya está live.
+  # (Temporal: viven aquí mientras Actions no arranca en el repo de la app.)
+  # Un fallo aquí NO revierte el deploy: avisa.
+  # ==========================================================================
+  e2e:
+    name: Pruebas e2e (QA)
+    runs-on: ubuntu-latest
+    needs: deploy
+    if: github.ref_name == 'qa'
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: e2e-app
+    env:
+      BASE_URL: https://qa.gopasehome.site
+      VERCEL_BYPASS: ${{ secrets.VERCEL_BYPASS }}
+      QA_PROPIETARIO_USUARIO: ${{ secrets.QA_PROPIETARIO_USUARIO }}
+      QA_PROPIETARIO_CLAVE: ${{ secrets.QA_PROPIETARIO_CLAVE }}
+      QA_VIGILANTE_USUARIO: ${{ secrets.QA_VIGILANTE_USUARIO }}
+      QA_VIGILANTE_CLAVE: ${{ secrets.QA_VIGILANTE_CLAVE }}
+      QA_CONTADOR_USUARIO: ${{ secrets.QA_CONTADOR_USUARIO }}
+      QA_CONTADOR_CLAVE: ${{ secrets.QA_CONTADOR_CLAVE }}
+    steps:
+      - name: ¿Hay clave para pasar la protección de Vercel?
+        if: env.VERCEL_BYPASS == ''
+        working-directory: .
+        run: echo "::warning::Falta el secreto VERCEL_BYPASS (Vercel → Settings → Deployment Protection → Protection Bypass for Automation). Sin él, QA pide iniciar sesión en Vercel y las pruebas no se corren."
+      - uses: actions/checkout@v4
+        if: env.VERCEL_BYPASS != ''
+      - uses: actions/setup-node@v4
+        if: env.VERCEL_BYPASS != ''
+        with:
+          node-version: 20
+      - name: Instalar
+        if: env.VERCEL_BYPASS != ''
+        run: npm install --no-audit --no-fund && npx playwright install --with-deps chromium
+      - name: Probar QA
+        if: env.VERCEL_BYPASS != ''
+        run: npx playwright test
+      - name: Guardar informe
+        if: always() && env.VERCEL_BYPASS != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: informe-e2e
+          path: |
+            e2e-app/playwright-report
+            e2e-app/test-results
+          retention-days: 14

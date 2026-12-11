@@ -1,5 +1,5 @@
 import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Param, Post, Put, Query, Req } from '@nestjs/common';
-import { errorWhatsapp } from './telefono.rules';
+import { errorWhatsapp, errorFechaIngreso } from './telefono.rules';
 import { ApiBody, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { UsersService, UserDTO } from './users.service';
 import { UsersImportService } from './users-import.service';
@@ -136,6 +136,9 @@ export class UsersController {
     // El WhatsApp es obligatorio: por ahí recibe sus accesos y avisos.
     const errTel = errorWhatsapp((body as any)?.phone);
     if (errTel) return { success: false, message: errTel };
+    // Propietario: la fecha de ingreso es obligatoria (desde ese mes se cobra).
+    const errIngreso = errorFechaIngreso((body as any)?.rol ?? (body as any)?.role, (body as any)?.fechaIngreso);
+    if (errIngreso) return { success: false, message: errIngreso };
     const conSesion = await this.usersInvite.usuariosConSesion().catch(() => new Set<string>());
     const r = await this.users.create(body, { unico: true, conSesion });
     if (!r.success || !r.usuario) return r;
