@@ -1,4 +1,5 @@
 import { validarTrazos, pngFirma } from './firma';
+import { CLAUSULAS_ACUERDO_DEFAULT, MAX_TEXTO_CLAUSULAS, limpiarTexto } from '../agreements/acuerdo-documento.rules';
 import { Injectable, Logger } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
 import { DriveService } from '../drive/drive.service';
@@ -100,6 +101,8 @@ export class AvisosService {
       firmaPor: String(m.firmaPor || ''),
       firmaEn: String(m.firmaEn || ''),
       sello: String(m.sello || ''),
+      textoAcuerdo: String(m.textoAcuerdo || ''),
+      textoAcuerdoDefault: CLAUSULAS_ACUERDO_DEFAULT,
     };
   }
 
@@ -143,6 +146,11 @@ export class AvisosService {
       const v = String(dto[campo] || '');
       if (v && !colorValido(v)) return { success: false, message: 'El color debe ser un código como #0F766E.' };
       patch[campo] = colorValido(v) || '';
+    }
+    // Cláusulas del acuerdo de pago: '' o igual al de GoPase = usar el de GoPase.
+    if (dto?.textoAcuerdo !== undefined) {
+      const t = limpiarTexto(dto.textoAcuerdo, MAX_TEXTO_CLAUSULAS);
+      patch.textoAcuerdo = t === CLAUSULAS_ACUERDO_DEFAULT ? '' : t;
     }
     // Firma dibujada en la app: llega como trazos y se dibuja aquí.
     const firmante = patch.firmanteNombre !== undefined ? patch.firmanteNombre : String(actual.firmanteNombre || '');

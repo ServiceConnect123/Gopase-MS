@@ -1,4 +1,6 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, Post, Put, Query, Req } from '@nestjs/common';
+import { FirebaseService } from '../firebase/firebase.service';
+import { assertConjuntoPermitido } from '../auth/wsp-access.guard';
 import { ApiBody, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { AgreementsService } from './agreements.service';
 
@@ -8,7 +10,29 @@ import { AgreementsService } from './agreements.service';
 @ApiTags('agreements')
 @Controller('agreements')
 export class AgreementsController {
-  constructor(private readonly agreements: AgreementsService) {}
+  constructor(
+    private readonly agreements: AgreementsService,
+    private readonly firebase: FirebaseService,
+  ) {}
+
+  @ApiOperation({ summary: 'Acuerdo en PDF (el propietario el suyo; la administración los de su conjunto)' })
+  @Get(':id/pdf')
+  async pdf(@Req() req: any, @Param('id') id: string) {
+    const a = await this.agreements.getById(id);
+    if (!a) throw new NotFoundException('El acuerdo no existe.');
+    if (req?.user) {
+      const rol = String(req.user.rol || '').toLowerCase();
+      const norm = (s: unknown) => String(s ?? '').trim().toLowerCase();
+      if (rol === 'propietario' || rol === 'inquilino') {
+        if (norm(a.usuario) !== norm(req.user.sub)) throw new ForbiddenException('Este acuerdo no es tuyo.');
+      } else if (['admin', 'superadmin', 'contador'].includes(rol)) {
+        await assertConjuntoPermitido(req, this.firebase, String(a.conjunto || ''));
+      } else {
+        throw new ForbiddenException('No tienes permiso para ver este acuerdo.');
+      }
+    }
+    return this.agreements.pdf(id);
+  }
 
   @ApiOperation({ summary: 'Lista de acuerdos (filtrada por conjunto y/o usuario)' })
   @ApiQuery({ name: 'usuario', required: false })

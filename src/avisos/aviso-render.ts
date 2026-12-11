@@ -108,6 +108,9 @@ export interface MarcaConjunto {
   firmaEn?: string;
   /** Sello del conjunto (PNG data URL). */
   sello?: string;
+  /** Cláusulas del acuerdo de pago escritas por la administración ('' = texto de GoPase). */
+  textoAcuerdo?: string;
+  textoAcuerdoDefault?: string;
 }
 
 export interface AvisoDatos {
