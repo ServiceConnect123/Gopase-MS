@@ -1,0 +1,47 @@
+name: Pruebas e2e de la app (QA)
+
+# Cada noche contra QA (cubre cambios solo de la app) y a mano.
+# GitHub solo corre los programados desde la rama principal.
+on:
+  schedule:
+    - cron: '17 7 * * *' # 2:17 a. m. Bogotá
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: 'URL a probar'
+        required: true
+        default: 'https://qa.gopasehome.site'
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: e2e-app
+    env:
+      BASE_URL: ${{ github.event.inputs.base_url || 'https://qa.gopasehome.site' }}
+      QA_PROPIETARIO_USUARIO: ${{ secrets.QA_PROPIETARIO_USUARIO }}
+      QA_PROPIETARIO_CLAVE: ${{ secrets.QA_PROPIETARIO_CLAVE }}
+      QA_VIGILANTE_USUARIO: ${{ secrets.QA_VIGILANTE_USUARIO }}
+      QA_VIGILANTE_CLAVE: ${{ secrets.QA_VIGILANTE_CLAVE }}
+      QA_CONTADOR_USUARIO: ${{ secrets.QA_CONTADOR_USUARIO }}
+      QA_CONTADOR_CLAVE: ${{ secrets.QA_CONTADOR_CLAVE }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Instalar
+        run: npm install --no-audit --no-fund && npx playwright install --with-deps chromium
+      - name: Probar ${{ env.BASE_URL }}
+        run: npx playwright test
+      - name: Guardar informe
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: informe-e2e
+          path: |
+            e2e-app/playwright-report
+            e2e-app/test-results
+          retention-days: 14
