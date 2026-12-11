@@ -2,7 +2,8 @@ import { destinosValidos, listaMetodos, tarifaDeUsuario } from '../cuota/cuota.r
 import { runFinanceChat, type ChatTurn, type OwnerRow } from './finance-chat.ai';
 import { claveCache, generarConIA, guardarCache, hoyColombia, leerCache, parsearJsonIA, reducirImagen } from '../ai/gemini';
 import { hoyISO, pagaCuota } from '../tenants/tenant-rules';
-import { armarRecordatorio, MesMora, mesesEnMora, PlantillasMora, variablesRecordatorio } from './recordatorio-mora.rules';
+import { armarRecordatorio, MesMora, PlantillasMora, variablesRecordatorio } from './recordatorio-mora.rules';
+import { acuerdoVigente, evaluarEstadoCuenta, EstadoCuenta, ResultadoEstadoCuenta } from './estado-cuenta.rules';
 import { inicioPorPagos, mesesConfirmadosAdmin } from './inicio-cobro.rules';
 import { construirIndice, datosDeConjunto, type IndiceConjuntos } from './indice-conjunto.rules';
 import { pagosDelConjunto } from './pagos-conjunto.rules';
@@ -71,12 +72,23 @@ interface Usuario {
   fechaIngreso?: string;
 }
 
+/** Estado de hoy de un usuario: columnas de contexto + regla única de mora. */
+export type EstadoHoy = { m2: string; m1: string; actual: string; sinInicioCobro: boolean } & ResultadoEstadoCuenta;
+
+const normUsuario = (v: unknown): string => String(v ?? '').trim().toLowerCase();
+
 export interface AdminListItem {
   username: string;
   name: string;
   paidCount: number;
   totalApplicable: number;
   isAlDia: boolean;
+  /** Estado de cuenta (regla única, ver estado-cuenta.rules.ts). */
+  estado: EstadoCuenta;
+  /** Meses de administración vencidos sin pagar. */
+  mesesMora: number;
+  /** No tiene fecha de inicio de cobro: solo se miran los últimos meses. */
+  sinInicioCobro: boolean;
   /** Unidad (casa/apto) del propietario. */
   unit: string;
   phone: string;
@@ -495,9 +507,13 @@ export class PaymentsService {
     const alDiaHoy = await this.estadoAlDiaHoy(pagosAll, users, isSuperAdmin ? '' : conjunto);
     const list: AdminListItem[] = users.map((u) => {
       const { paidCount, totalApplicable } = this.overallStatus(pagos, u, year, pagosAll);
-      const isAlDia = alDiaHoy.get(u.usuario)?.alDia ?? false;
+      const est = alDiaHoy.get(u.usuario);
+      const isAlDia = est?.alDia ?? false;
       const { months, pendingCount, paidTotal } = this.monthCodes(pagos, u, year, pagosAll);
       return {
+        estado: est?.estado ?? 'en_mora',
+        mesesMora: est?.mesesMora.length ?? 0,
+        sinInicioCobro: est?.sinInicioCobro ?? false,
         alertaComprobantes: alertas.get(String(u.usuario).toLowerCase()) || 0,
         username: u.usuario,
         name: u.nombre || u.usuario,
@@ -663,7 +679,7 @@ export class PaymentsService {
     pagosAll: Pago[],
     users: Usuario[],
     conjunto: string,
-  ): Promise<Map<string, { m2: string; m1: string; actual: string; alDia: boolean }>> {
+  ): Promise<Map<string, EstadoHoy>> {
     const now = new Date();
     const [mesM2, mesM1, mesM] = this.mesesRelevantes(now);
 
@@ -703,22 +719,71 @@ export class PaymentsService {
         : 'Pendiente';
     };
 
-    const out = new Map<string, { m2: string; m1: string; actual: string; alDia: boolean }>();
+    const acuerdos = await this.acuerdosPorUsuario();
+    const out = new Map<string, EstadoHoy>();
     for (const u of users) {
       const m2 = estadoMes(u, mesM2);
       const m1 = estadoMes(u, mesM1);
       const actual = estadoMes(u, mesM);
       const graciaActiva = await graciaDe(conjunto || u.conjunto || '');
-      // Al día:
-      //  - M-2 y M-1 cubiertos (Pagado o N/A). Si falta alguno => mora inmediata.
-      //  - El mes actual solo se exige pasada la gracia: si no pagó el actual y
-      //    ya venció la gracia del mes en curso => mora.
-      const m2Ok = m2 === 'Pagado' || m2 === 'N/A';
-      const m1Ok = m1 === 'Pagado' || m1 === 'N/A';
-      const actualOk = actual === 'Pagado' || actual === 'N/A' || graciaActiva;
-      out.set(u.usuario, { m2, m1, actual, alDia: m2Ok && m1Ok && actualOk });
+      // Regla única de mora (estado-cuenta.rules.ts): todos los meses vencidos
+      // desde el inicio de cobro, gracia para el mes en curso, pagos por
+      // confirmar en revisión y acuerdos vigentes aparte. M-2/M-1/actual se
+      // conservan solo como columnas de contexto del reporte.
+      const cuenta = this.estadoCuentaDe(u, pagosAll, now, graciaActiva, acuerdos.get(normUsuario(u.usuario)) || []);
+      out.set(u.usuario, { m2, m1, actual, ...cuenta });
     }
     return out;
+  }
+
+  /** Acuerdos guardados, agrupados por usuario (normalizado). */
+  private async acuerdosPorUsuario(): Promise<Map<string, any[]>> {
+    const mapa = new Map<string, any[]>();
+    let lista: any[] = [];
+    try {
+      lista = await this.firebase.liveValues<any>('mirror/acuerdos');
+    } catch {
+      lista = [];
+    }
+    for (const a of lista || []) {
+      const k = normUsuario(a?.usuario);
+      if (!k) continue;
+      if (!mapa.has(k)) mapa.set(k, []);
+      mapa.get(k)!.push(a);
+    }
+    return mapa;
+  }
+
+  /**
+   * Estado de cuenta de un usuario con la regla única. Los códigos mes a mes
+   * salen de monthCodes (los mismos de la tira de meses de Pagos) desde su
+   * inicio de cobro; sin inicio conocido se miran M-2, M-1 y el actual.
+   */
+  private estadoCuentaDe(
+    u: Usuario,
+    pagosAll: Pago[],
+    now: Date,
+    graciaActiva: boolean,
+    acuerdosUsuario: any[],
+  ): ResultadoEstadoCuenta & { sinInicioCobro: boolean } {
+    const actualIdx = now.getFullYear() * 12 + now.getMonth();
+    const ingreso = this.inicioCobro(u, pagosAll);
+    // Tope de 10 años hacia atrás para no recorrer historiales enormes.
+    const desdeIdx = ingreso
+      ? Math.max(ingreso.year * 12 + ingreso.monthIndex, actualIdx - 120)
+      : actualIdx - 2;
+    const codigosPorAnio: Record<number, string> = {};
+    for (let anio = Math.floor(desdeIdx / 12); anio <= now.getFullYear(); anio++) {
+      codigosPorAnio[anio] = this.monthCodes(this.filterPagosByYear(pagosAll, anio), u, anio, pagosAll).months;
+    }
+    const r = evaluarEstadoCuenta({
+      codigosPorAnio,
+      desdeIdx,
+      hoy: now,
+      graciaActiva,
+      acuerdo: acuerdoVigente(acuerdosUsuario, now),
+    });
+    return { ...r, sinInicioCobro: !ingreso };
   }
 
   /**
@@ -856,26 +921,32 @@ export class PaymentsService {
   async getDeudoresMora(
     conjunto: string,
     opts: { plantillas?: Partial<PlantillasMora>; hoy?: Date; onlyWithPhone?: boolean } = {},
-  ): Promise<Array<{ username: string; name: string; phone: string; unit: string; meses: MesMora[]; cantidad: number; cuota: number; total: number; mensaje: string; tipo: keyof PlantillasMora; variables: Record<string, string> }>> {
+  ): Promise<Array<{ username: string; name: string; phone: string; unit: string; sinWhatsapp: boolean; estado: EstadoCuenta; meses: MesMora[]; cantidad: number; cuota: number; total: number; mensaje: string; tipo: keyof PlantillasMora; variables: Record<string, string> }>> {
     const hoy = opts.hoy || new Date();
-    const anio = hoy.getFullYear();
     const [{ pagos: pagosAll, usuarios }, conjuntos] = await Promise.all([
       this.datosDelAlcance(conjunto),
       this.firebase.liveValues<any>('mirror/conjuntos').catch(() => [] as any[]),
     ]);
     const n = (x: unknown) => String(x ?? '').trim().toLowerCase();
     const conj = conjuntos.find((c: any) => n(c?.nombre) === n(conjunto) || n(c?.id) === n(conjunto)) || null;
-    const pagosAnio = this.filterPagosByYear(pagosAll, anio);
-    const pagosPrevio = this.filterPagosByYear(pagosAll, anio - 1);
     const users = usuarios.filter((u) => pagaCuota(u) && (u.conjunto || '') === conjunto);
+    // Misma regla que Pagos e Inicio (estado-cuenta.rules.ts), con la gracia del conjunto.
+    let diasGracia = 10;
+    try {
+      if (conjunto) diasGracia = await this.properties.getDiasGraciaPropietario(conjunto, 10);
+    } catch {
+      diasGracia = 10;
+    }
+    const graciaActiva = this.graciaVigente(hoy, diasGracia);
+    const acuerdos = await this.acuerdosPorUsuario();
 
-    const out: Array<{ username: string; name: string; phone: string; unit: string; meses: MesMora[]; cantidad: number; cuota: number; total: number; mensaje: string; tipo: keyof PlantillasMora; variables: Record<string, string> }> = [];
+    const out: Array<{ username: string; name: string; phone: string; unit: string; sinWhatsapp: boolean; estado: EstadoCuenta; meses: MesMora[]; cantidad: number; cuota: number; total: number; mensaje: string; tipo: keyof PlantillasMora; variables: Record<string, string> }> = [];
     for (const u of users) {
       const phone = String(u.phone ?? '');
-      if (opts.onlyWithPhone !== false && phone.replace(/\D/g, '').length < 10) continue;
-      const codigos: Record<number, string> = { [anio]: this.monthCodes(pagosAnio, u, anio, pagosAll).months };
-      if (this.pagosDeUsuario(pagosPrevio, u.usuario).length) codigos[anio - 1] = this.monthCodes(pagosPrevio, u, anio - 1, pagosAll).months;
-      const meses = mesesEnMora(codigos, hoy);
+      const sinWhatsapp = phone.replace(/\D/g, '').length < 10;
+      if (opts.onlyWithPhone !== false && sinWhatsapp) continue;
+      const cuenta = this.estadoCuentaDe(u, pagosAll, hoy, graciaActiva, acuerdos.get(normUsuario(u.usuario)) || []);
+      const meses = cuenta.mesesMora;
       if (!meses.length) continue;
       const cuota = conj ? Number(tarifaDeUsuario(conj, u).valor) || 0 : 0;
       out.push({
@@ -883,6 +954,8 @@ export class PaymentsService {
         name: u.nombre || u.usuario,
         phone,
         unit: u.parcela || '',
+        sinWhatsapp,
+        estado: cuenta.estado,
         meses,
         cantidad: meses.length,
         cuota,

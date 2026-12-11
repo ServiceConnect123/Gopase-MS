@@ -29,6 +29,7 @@ function fakeFirebase(usuarios, pagos) {
   return {
     isEnabled: () => true,
     liveValues: async (p) => Object.values(at(p) || {}),
+    liveVersion: async () => 1,
     liveVal: async (p) => at(p) ?? null,
     db: () => ({ ref: (p = '') => ({ get: async () => { const v = at(p); return { exists: () => v !== undefined, val: () => v }; } }) }),
   };
@@ -41,7 +42,9 @@ function escenario(diasGracia) {
   const usuarios = [
     prop('todo_pago'), // M-2, M-1 y actual
     prop('sin_actual'), // M-2 y M-1, no el actual: depende de la gracia
-    prop('debe_m2'), // pagó M-1 y el actual, pero NO M-2 (antes Pagos lo daba al día)
+    // pagó M-1 y el actual, pero NO M-2. Con fecha de ingreso en M-2 (sin ella,
+    // el inicio de cobro sale de sus pagos y M-2 no se le cobraría).
+    { ...prop('debe_m2'), fechaIngreso: (() => { const d = new Date(); d.setMonth(d.getMonth() - 2, 1); return d.toISOString().slice(0, 10); })() },
     prop('debe_m1'), // pagó M-2, no M-1
     prop('nada'),
     { ...prop('vigilante1'), rol: 'vigilante' }, // no cuenta
@@ -75,6 +78,26 @@ for (const diasGracia of [0, 180]) {
     if (diasGracia === 0 && new Date().getDate() > 1) assert.strictEqual(enPagos.sin_actual, false);
   });
 }
+
+test('regla única: un mes viejo sin pagar deja en mora aunque los últimos estén pagados', async () => {
+  // Inicio de cobro hace 5 meses; pagó todo menos el más antiguo.
+  const usuarios = [{ ...prop('hueco_viejo'), fechaIngreso: (() => { const d = new Date(); d.setMonth(d.getMonth() - 5, 1); return d.toISOString().slice(0, 10); })() }];
+  const pagos = [pago('hueco_viejo', 4), pago('hueco_viejo', 3), pago('hueco_viejo', 2), pago('hueco_viejo', 1), pago('hueco_viejo', 0)];
+  const svc = new PaymentsService(fakeFirebase(usuarios, pagos), { getDiasGraciaPropietario: async () => 180 }, {}, {});
+  const [u] = await svc.getAdminList(CONJ, new Date().getFullYear(), false);
+  assert.strictEqual(u.estado, 'en_mora');
+  assert.strictEqual(u.mesesMora, 1);
+  assert.strictEqual(u.isAlDia, false);
+});
+
+test('regla única: pago por confirmar del mes vencido queda en revisión', async () => {
+  const usuarios = [prop('revision')];
+  const pagos = [pago('revision', 3), pago('revision', 2), pago('revision', 1, 'Pendiente')];
+  const svc = new PaymentsService(fakeFirebase(usuarios, pagos), { getDiasGraciaPropietario: async () => 180 }, {}, {});
+  const [u] = await svc.getAdminList(CONJ, new Date().getFullYear(), false);
+  assert.strictEqual(u.estado, 'en_revision');
+  assert.strictEqual(u.isAlDia, true);
+});
 
 test('el estado al día no cambia con el año elegido en Pagos', async () => {
   const svc = escenario(180);

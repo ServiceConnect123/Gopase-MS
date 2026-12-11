@@ -372,7 +372,9 @@ export class PaymentsController {
   @Get('debtors-mora')
   async debtorsMora(@Req() req: any, @Query('conjunto') conjunto?: string) {
     const alcance = await alcanceDePagos(req, this.firebase, { conjunto }, { soloPersonal: true });
-    const data = await this.payments.getDeudoresMora(alcance.conjunto);
+    // La lista muestra a TODOS los deudores; quien no tiene celular sale con
+    // sinWhatsapp (antes desaparecía y la cifra no cuadraba con Pagos).
+    const data = await this.payments.getDeudoresMora(alcance.conjunto, { onlyWithPhone: false });
     return { success: true, data, plantillas: PLANTILLAS_MORA };
   }
 
