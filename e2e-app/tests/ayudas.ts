@@ -24,4 +24,16 @@ export async function entrar(page: Page, nombre: 'PROPIETARIO' | 'VIGILANTE' | '
 /** Fecha de hoy en Bogotá (YYYY-MM-DD). */
 export const hoy = () => new Date(Date.now() - 5 * 3600_000).toISOString().slice(0, 10);
 
+// Si una prueba falla, deja en el log la dirección y el texto visible de la
+// página (el informe con capturas se puede bajar del artefacto «informe-e2e»).
+test.afterEach(async ({ page }, info) => {
+  if (info.status === info.expectedStatus) return;
+  try {
+    const texto = (await page.locator('body').innerText({ timeout: 3000 })).replace(/\s+/g, ' ').slice(0, 600);
+    console.log(`[diagnóstico] ${info.title}\n  url: ${page.url()}\n  título: ${await page.title()}\n  texto: ${texto || '(vacío)'}`);
+  } catch (e: any) {
+    console.log(`[diagnóstico] ${info.title}: no se pudo leer la página (${e?.message})`);
+  }
+});
+
 export { expect };
