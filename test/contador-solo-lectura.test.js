@@ -39,8 +39,8 @@ test('otros roles siguen igual', () => {
   assert.throws(() => guard.canActivate(ctx('POST', '/payments/review', { rol: 'admin', suspendido: true })), /suspendido/);
 });
 
-test('contador es rol del sistema con sus 5 vistas', () => {
+test('contador es rol del sistema con sus 4 vistas', () => {
   assert.ok(reglas.esRolSistema('Contador'));
   assert.deepEqual(reglas.ROL_CONTADOR.permissions.map((p) => p.path).sort(), reglas.VISTAS_CONTADOR.slice().sort());
-  assert.equal(reglas.limpiarPermisos(reglas.ROL_CONTADOR.permissions).length, 5);
+  assert.equal(reglas.limpiarPermisos(reglas.ROL_CONTADOR.permissions).length, 4);
 });

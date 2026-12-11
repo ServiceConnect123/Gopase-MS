@@ -64,10 +64,10 @@ export function limpiarPermisos(raw: any): Array<{ path: string; name: string; s
 }
 
 /**
- * Rol del sistema «contador»: solo consulta (el ReadOnlyGuard bloquea sus
+ * Rol del sistema «contador»: solo consulta (Pagos, Gastos, Finanzas y Acuerdos) (el ReadOnlyGuard bloquea sus
  * escrituras). Estas son sus vistas; el registro se crea solo si falta.
  */
-export const VISTAS_CONTADOR = ['/app/payments', '/app/expenses', '/app/kpi', '/app/reports', '/app/agreements'];
+export const VISTAS_CONTADOR = ['/app/payments', '/app/expenses', '/app/kpi', '/app/agreements'];
 export const ROL_CONTADOR = {
   id: 'contador',
   name: 'contador',
