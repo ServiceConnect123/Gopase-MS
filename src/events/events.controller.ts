@@ -183,6 +183,25 @@ export class EventsController {
     return this.events.markVote(id, body);
   }
 
+  @ApiOperation({ summary: 'Confirmar si asistirá a un evento (antes de que empiece)' })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        usuario: { type: 'string' },
+        nombre: { type: 'string' },
+        respuesta: { type: 'string', enum: ['si', 'no', 'tal_vez'] },
+      },
+      required: ['respuesta'],
+    },
+  })
+  @Post(':id/rsvp')
+  async rsvp(@Req() req: any, @Param('id') id: string, @Body() body: any) {
+    // Cada quien responde por sí mismo: con sesión, el usuario sale del token.
+    const usuario = String(req?.user?.sub || body?.usuario || '');
+    return this.events.confirmar(id, { usuario, nombre: body?.nombre, respuesta: body?.respuesta });
+  }
+
   @ApiOperation({ summary: 'Marcar asistencia a un evento' })
   @ApiBody({
     schema: {

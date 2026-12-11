@@ -101,6 +101,26 @@ export class EventsService {
     return out;
   }
 
+  /**
+   * Confirmaciones previas (RSVP) por usuario: 'si' | 'no' | 'tal_vez'. Es la
+   * intención antes del evento; la asistencia real va en `asistencias`.
+   */
+  private normalizeConfirmaciones(raw: any): Record<string, any> {
+    if (!raw || typeof raw !== 'object') return {};
+    const out: Record<string, any> = {};
+    for (const key of Object.keys(raw)) {
+      const c = raw[key] || {};
+      const respuesta = ['si', 'no', 'tal_vez'].includes(c.respuesta) ? c.respuesta : 'si';
+      out[this.safeKey(key)] = {
+        usuario: String(c.usuario ?? key),
+        nombre: String(c.nombre ?? ''),
+        respuesta,
+        fecha: String(c.fecha ?? ''),
+      };
+    }
+    return out;
+  }
+
   /** Normaliza la lista de invitados (usernames) de un evento de audiencia dirigida. */
   private normalizeInvitados(raw: any): string[] {
     if (!Array.isArray(raw)) return [];
@@ -206,6 +226,7 @@ export class EventsService {
       // tal cual; en update() se preservan si el dto no los trae.
       puntos: this.normalizePuntos(dto.puntos),
       asistencias: this.normalizeAsistencias(dto.asistencias),
+      confirmaciones: this.normalizeConfirmaciones(dto.confirmaciones),
       // Votación: pregunta + opciones [{id,texto}] + votos (mapa por usuario).
       pregunta: tipo === 'votacion' ? String(dto.pregunta ?? '') : '',
       opciones: tipo === 'votacion' ? this.normalizeOpciones(dto.opciones) : [],
@@ -239,6 +260,7 @@ export class EventsService {
         // Normaliza las entidades hijas por si RTDB las devolvió como objeto.
         puntos: this.normalizePuntos(rest.puntos),
         asistencias: this.normalizeAsistencias(rest.asistencias),
+        confirmaciones: this.normalizeConfirmaciones(rest.confirmaciones),
         pregunta: rest.pregunta ?? '',
         opciones: this.normalizeOpciones(rest.opciones),
         votos: this.normalizeVotos(rest.votos),
@@ -299,6 +321,8 @@ export class EventsService {
         puntos: dto.puntos !== undefined ? dto.puntos : prev.puntos,
         asistencias:
           dto.asistencias !== undefined ? dto.asistencias : prev.asistencias,
+        // Las confirmaciones (RSVP) las escribe cada residente: el form no las pisa.
+        confirmaciones: prev.confirmaciones,
         pregunta: dto.pregunta !== undefined ? dto.pregunta : prev.pregunta,
         opciones: dto.opciones !== undefined ? dto.opciones : prev.opciones,
         // Los votos NUNCA se pisan desde el form: siempre se conservan.
@@ -320,6 +344,46 @@ export class EventsService {
     if ((evento?.audiencia ?? 'todos') !== 'seleccion') return true;
     const invitados = this.normalizeInvitados(evento?.invitados);
     return invitados.includes(String(usuario ?? '').trim());
+  }
+
+  /**
+   * Confirmación previa (RSVP) del usuario: ¿asistirá? Se puede cambiar hasta
+   * que el evento empiece; después cuenta la asistencia real.
+   */
+  async confirmar(
+    id: string,
+    dto: { usuario: string; nombre?: string; respuesta: string },
+  ): Promise<{ success: boolean; message?: string }> {
+    if (!this.firebase.isEnabled()) return { success: false, message: 'Servicio no disponible.' };
+    const key = this.safeKey(id);
+    if (!key) return { success: false, message: 'ID requerido.' };
+    const usuario = String(dto?.usuario ?? '').trim();
+    if (!usuario) return { success: false, message: 'Usuario requerido.' };
+    if (!['si', 'no', 'tal_vez'].includes(String(dto?.respuesta))) {
+      return { success: false, message: 'Responde sí, no o tal vez.' };
+    }
+    const ref = this.firebase.db().ref(`${MIRROR_EVENTOS}/${key}`);
+    const snap = await ref.get();
+    if (!snap.exists()) return { success: false, message: 'El evento no existe.' };
+    const evento = snap.val() || {};
+    if (evento.finalizado === true) return { success: false, message: 'El evento está finalizado.' };
+    if (!this.puedeParticipar(evento, usuario)) return { success: false, message: 'Este evento no está dirigido a ti.' };
+    const start = this.eventStart(evento.fecha, evento.hora);
+    if (start && Date.now() >= start.getTime()) {
+      return { success: false, message: 'El evento ya empezó: ahora se marca la asistencia.' };
+    }
+    try {
+      await ref.child('confirmaciones').child(this.safeKey(usuario)).set({
+        usuario,
+        nombre: String(dto.nombre ?? ''),
+        respuesta: dto.respuesta,
+        fecha: new Date().toISOString(),
+      });
+      return { success: true, message: 'Respuesta guardada.' };
+    } catch (err: any) {
+      this.logger.error(`[events] confirmar ${key} falló: ${err?.message}`);
+      return { success: false, message: err?.message || 'No se pudo guardar tu respuesta.' };
+    }
   }
 
   /**
