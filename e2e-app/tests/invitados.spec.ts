@@ -1,13 +1,12 @@
-import { test } from '@playwright/test';
-import { entrar, expect, requiere } from './ayudas';
+import { entrar, expect, paginaNueva, requiere, test } from './ayudas';
 
 // Recorrido completo: el residente crea un invitado con QR, portería valida el
 // código y registra la entrada; al final el residente lo borra.
-test('invitado con QR: crear, validar en portería y registrar entrada', async ({ browser }) => {
+test('invitado con QR: crear, validar en portería y registrar entrada', async ({ browser, baseURL }) => {
   requiere('PROPIETARIO', 'VIGILANTE');
   const nombre = `E2E Invitado ${Date.now()}`;
 
-  const residente = await (await browser.newContext()).newPage();
+  const residente = await paginaNueva(browser, baseURL);
   await entrar(residente, 'PROPIETARIO');
   await residente.goto('/app/guests');
   await residente.getByRole('button', { name: 'Nuevo invitado' }).click();
@@ -19,7 +18,7 @@ test('invitado con QR: crear, validar en portería y registrar entrada', async (
   const codigo = (await etiqueta.locator('xpath=following-sibling::*[1]').innerText()).trim();
   expect(codigo).toMatch(/^[A-Z0-9]{6}$/);
 
-  const porteria = await (await browser.newContext()).newPage();
+  const porteria = await paginaNueva(browser, baseURL);
   await entrar(porteria, 'VIGILANTE');
   await porteria.goto(`/app/guests?codigo=${codigo}`);
   await expect(porteria.getByText('Invitado autorizado')).toBeVisible();

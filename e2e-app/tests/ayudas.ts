@@ -1,4 +1,22 @@
-import { expect, Page, test } from '@playwright/test';
+import { Browser, expect, Page, test as base } from '@playwright/test';
+
+/**
+ * QA está detrás de la protección de Vercel. Con VERCEL_BYPASS (clave de
+ * «Protection Bypass for Automation» del proyecto) la primera visita deja una
+ * cookie y el resto navega normal. Va por cookie y no por encabezado para no
+ * tocar las llamadas al backend (CORS).
+ */
+export const test = base.extend({
+  context: async ({ context, baseURL }, use) => {
+    const clave = process.env.VERCEL_BYPASS || '';
+    if (clave) {
+      const p = await context.newPage();
+      await p.goto(`${baseURL}/?x-vercel-protection-bypass=${encodeURIComponent(clave)}&x-vercel-set-bypass-cookie=samesitenone`);
+      await p.close();
+    }
+    await use(context);
+  },
+});
 
 /** Cuenta de prueba desde variables de entorno (secretos del repositorio). */
 export function cuenta(nombre: 'PROPIETARIO' | 'VIGILANTE' | 'CONTADOR') {
@@ -10,6 +28,15 @@ export function cuenta(nombre: 'PROPIETARIO' | 'VIGILANTE' | 'CONTADOR') {
 /** Salta la prueba si no hay credenciales para ese rol. */
 export function requiere(...nombres: Array<'PROPIETARIO' | 'VIGILANTE' | 'CONTADOR'>) {
   for (const n of nombres) test.skip(!cuenta(n).hay, `Falta el secreto QA_${n}_USUARIO / QA_${n}_CLAVE`);
+}
+
+/** Página en un contexto propio (otra sesión), con el paso de la protección de Vercel. */
+export async function paginaNueva(browser: Browser, baseURL: string | undefined): Promise<Page> {
+  const ctx = await browser.newContext({ baseURL });
+  const clave = process.env.VERCEL_BYPASS || '';
+  const page = await ctx.newPage();
+  if (clave) await page.goto(`${baseURL}/?x-vercel-protection-bypass=${encodeURIComponent(clave)}&x-vercel-set-bypass-cookie=samesitenone`);
+  return page;
 }
 
 export async function entrar(page: Page, nombre: 'PROPIETARIO' | 'VIGILANTE' | 'CONTADOR') {

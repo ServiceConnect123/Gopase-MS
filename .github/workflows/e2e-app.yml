@@ -21,6 +21,7 @@ jobs:
         working-directory: e2e-app
     env:
       BASE_URL: ${{ github.event.inputs.base_url || 'https://qa.gopasehome.site' }}
+      VERCEL_BYPASS: ${{ secrets.VERCEL_BYPASS }}
       QA_PROPIETARIO_USUARIO: ${{ secrets.QA_PROPIETARIO_USUARIO }}
       QA_PROPIETARIO_CLAVE: ${{ secrets.QA_PROPIETARIO_CLAVE }}
       QA_VIGILANTE_USUARIO: ${{ secrets.QA_VIGILANTE_USUARIO }}
@@ -28,16 +29,24 @@ jobs:
       QA_CONTADOR_USUARIO: ${{ secrets.QA_CONTADOR_USUARIO }}
       QA_CONTADOR_CLAVE: ${{ secrets.QA_CONTADOR_CLAVE }}
     steps:
+      - name: ¿Hay clave para pasar la protección de Vercel?
+        if: env.VERCEL_BYPASS == ''
+        working-directory: .
+        run: echo "::warning::Falta el secreto VERCEL_BYPASS (Vercel → Settings → Deployment Protection → Protection Bypass for Automation). Sin él, QA pide iniciar sesión en Vercel y las pruebas no se corren."
       - uses: actions/checkout@v4
+        if: env.VERCEL_BYPASS != ''
       - uses: actions/setup-node@v4
+        if: env.VERCEL_BYPASS != ''
         with:
           node-version: 20
       - name: Instalar
+        if: env.VERCEL_BYPASS != ''
         run: npm install --no-audit --no-fund && npx playwright install --with-deps chromium
       - name: Probar ${{ env.BASE_URL }}
+        if: env.VERCEL_BYPASS != ''
         run: npx playwright test
       - name: Guardar informe
-        if: always()
+        if: always() && env.VERCEL_BYPASS != ''
         uses: actions/upload-artifact@v4
         with:
           name: informe-e2e

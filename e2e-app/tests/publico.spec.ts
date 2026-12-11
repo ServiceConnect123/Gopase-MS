@@ -1,5 +1,4 @@
-import { test } from '@playwright/test';
-import { expect } from './ayudas';
+import { expect, test } from './ayudas';
 
 test('la entrada carga y ofrece recuperar el acceso', async ({ page }) => {
   await page.goto('/auth/login');

@@ -1,5 +1,4 @@
-import { test } from '@playwright/test';
-import { entrar, expect, requiere } from './ayudas';
+import { entrar, expect, requiere, test } from './ayudas';
 
 test.beforeEach(() => requiere('PROPIETARIO'));
 
