@@ -124,6 +124,13 @@ export class GuestsController {
   async create(@Req() req: any, @Body() body: any) {
     const dto = { ...(body || {}) };
     if (req?.user && esResidente(req)) dto.propietario = String(req.user.sub || '');
+    // Visitante sin QR: solo portería/admin, y para un residente de su conjunto.
+    if (dto.ingresoSinQr) {
+      if (req?.user && !esPorteria(req)) throw new ForbiddenException('Solo portería registra visitantes sin QR.');
+      if (!String(dto.propietario || '').trim()) throw new ForbiddenException('Elige a quién visita.');
+      await this.invitadoPermitido(req, { propietario: dto.propietario }, 'porteria');
+      dto.ingresoPor = String(req?.user?.sub || 'porteria');
+    }
     return this.guests.create(dto);
   }
 

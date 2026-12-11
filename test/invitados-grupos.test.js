@@ -68,3 +68,17 @@ test('envía el pase solo a quienes tienen teléfono y lo marca enviado', async 
   assert.strictEqual(fb.data.mirror.invitados[r.ids[0]].enviadoWsp, true);
   assert.match((await svc.enviarGrupo(r.grupoId, async () => true, { pausaMs: 0 })).message, /pendientes de envío/);
 });
+
+test('visitante sin QR: queda adentro, sin pase y con quién lo registró', async () => {
+  const fb = fakeFirebase(base());
+  const svc = new GuestsService(fb, config);
+  const r = await svc.create({ id: 'w1', nombre: 'Pedro', fecha: hoy, propietario: 'ana', ingresoSinQr: true, horaIngreso: '9:40 a. m.', ingresoPor: 'vig1', estado: 'Pendiente' });
+  assert.strictEqual(r.success, true);
+  const g = fb.data.mirror.invitados.w1;
+  assert.strictEqual(g.estado, 'Ingresó');
+  assert.strictEqual(g.horaIngreso, '9:40 a. m.');
+  assert.strictEqual(g.sinQr, true);
+  assert.strictEqual(g.ingresoPor, 'vig1');
+  assert.ok(!g.qr, 'sin QR');
+  assert.strictEqual(g.conjunto, 'Los Pinos');
+});

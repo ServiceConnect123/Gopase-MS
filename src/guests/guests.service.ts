@@ -61,6 +61,7 @@ export class GuestsService {
       telefono: String(dto.telefono ?? '').replace(/\D/g, '').slice(0, 15),
       ...(dto.grupoId ? { grupoId: String(dto.grupoId), grupoNombre: String(dto.grupoNombre ?? '').slice(0, 80) } : {}),
       ...(dto.enviadoWsp ? { enviadoWsp: true, enviadoEn: String(dto.enviadoEn ?? '') } : {}),
+      ...(dto.sinQr ? { sinQr: true, ingresoPor: String(dto.ingresoPor ?? ''), ingresoEn: String(dto.ingresoEn ?? '') } : {}),
       ...(dto.qr ? { qr: dto.qr } : {}),
       _fbWrite: true,
     };
@@ -129,7 +130,16 @@ export class GuestsService {
         estado: 'Pendiente',
         horaIngreso: '',
       };
-      if (dto.generarQr !== false) registro.qr = { codigo: await this.codigoLibre(), creadoEn: new Date().toISOString(), anulado: false };
+      // Visitante sin QR: portería lo registra ya adentro (sin pase).
+      if (dto.ingresoSinQr) {
+        registro.estado = 'Ingresó';
+        registro.horaIngreso = String(dto.horaIngreso || '');
+        registro.sinQr = true;
+        registro.ingresoPor = String(dto.ingresoPor || 'porteria');
+        registro.ingresoEn = new Date().toISOString();
+        registro.generarQr = false;
+      }
+      if (registro.generarQr !== false) registro.qr = { codigo: await this.codigoLibre(), creadoEn: new Date().toISOString(), anulado: false };
       await this.firebase.db().ref(`${MIRROR_INVITADOS}/${this.safeKey(id)}`).set(this.buildRecord(registro));
       return { success: true, id, codigo: registro.qr?.codigo, message: 'Invitado registrado.' };
     } catch (err: any) {
