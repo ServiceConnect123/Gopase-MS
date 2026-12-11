@@ -1,3 +1,4 @@
+import { filtrarListaPagos } from './lista-filtros.rules';
 import { PLANTILLAS_MORA } from './recordatorio-mora.rules';
 import {
   BadRequestException,
@@ -249,6 +250,7 @@ export class PaymentsController {
     @Query('year') year?: string,
     @Query('superAdmin') superAdmin?: string,
     @Query('estado') estado?: string,
+    @Query('recientesDias') recientesDias?: string,
   ) {
     const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, { sinResidentes: true });
     const data = await this.payments.getPaymentsList(
@@ -256,12 +258,10 @@ export class PaymentsController {
       year ? parseInt(year, 10) : new Date().getFullYear(),
       alcance.isSuperAdmin,
     );
-    // El Inicio solo cuenta los pagos por confirmar: no hace falta mandar todos.
-    if (String(estado || '') === 'por_confirmar') {
-      const porConfirmar = (Array.isArray(data) ? data : []).filter((x: any) =>
-        ['pendiente', 'procesando'].includes(String(x?.estado ?? x?.dato_6 ?? '').trim().toLowerCase()),
-      );
-      return { success: true, data: porConfirmar };
+    // El Inicio solo cuenta los por confirmar y la campana solo usa los recientes:
+    // no hace falta mandar todos los pagos de todos los años.
+    if (estado || recientesDias) {
+      return { success: true, data: filtrarListaPagos(data as any[], { estado: String(estado || ''), recientesDias: Number(recientesDias) }) };
     }
     return { success: true, data };
   }
