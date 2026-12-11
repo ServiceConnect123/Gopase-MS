@@ -91,6 +91,16 @@ export interface MarcaConjunto {
   logoAdmin?: string;
   colorPrincipal?: string;
   colorAcento?: string;
+  /** Datos del conjunto para documentos (paz y salvo). */
+  nit?: string;
+  direccion?: string;
+  contacto?: string;
+  /** Quién firma los certificados. */
+  firmanteNombre?: string;
+  firmanteCargo?: string;
+  firmanteDocumento?: string;
+  /** Días de vigencia del paz y salvo (1–90). */
+  vigenciaPazYSalvo?: number;
 }
 
 export interface AvisoDatos {
