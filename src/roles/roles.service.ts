@@ -1,7 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
 import { PlansService } from '../plans/plans.service';
-import { VERSION_PERMISOS, esRolSistema, limpiarPermisos, recortarAlPlan, rolEsDelSistema, vistasDelPlan } from './roles-rules';
+import { ROL_CONTADOR, VERSION_PERMISOS, esRolSistema, limpiarPermisos, recortarAlPlan, rolEsDelSistema, vistasDelPlan } from './roles-rules';
 
 /**
  * Roles (RTDB mirror/roles). El espejo guarda { id, nombre, permisos } y aquí se
@@ -101,8 +101,18 @@ export class RolesService {
   async list(): Promise<RolDto[]> {
     if (!this.firebase.isEnabled()) throw new Error('Servicio no disponible.');
     const snap = await this.firebase.db().ref(MIRROR_ROLES).get();
-    if (!snap.exists()) return [];
-    return (Object.values(snap.val() || {}) as any[]).map((r) => this.toDto(r));
+    const lista = snap.exists() ? (Object.values(snap.val() || {}) as any[]).map((r) => this.toDto(r)) : [];
+    // El rol del sistema «contador» (solo consulta) se crea solo la primera vez.
+    if (!lista.some((r) => norm(r.id) === 'contador' || (r.sistema && norm(r.name) === 'contador'))) {
+      try {
+        const rec = this.buildRecord(ROL_CONTADOR);
+        await this.firebase.db().ref(`${MIRROR_ROLES}/contador`).set(rec);
+        lista.push(this.toDto(rec));
+      } catch (err: any) {
+        this.logger.warn(`[roles] no se pudo crear el rol contador: ${err?.message}`);
+      }
+    }
+    return lista;
   }
 
   async getById(id: string): Promise<RolDto | null> {

@@ -33,7 +33,7 @@ const BASE = {
       admin: { id: 'admin', nombre: 'admin', permisos: [{ path: '/app/payments', status: true }] },
       propietario: { id: 'propietario', nombre: 'propietario', permisos: [] },
       superAdmin: { id: 'superAdmin', nombre: 'superAdmin', permisos: [] },
-      c1: { id: 'c1', nombre: 'Contador', permisos: [], conjunto: 'Los Pinos' },
+      c1: { id: 'c1', nombre: 'Auditor', permisos: [], conjunto: 'Los Pinos' },
       c2: { id: 'c2', nombre: 'Portero nocturno', permisos: [], conjunto: 'Otro' },
       viejo: { id: 'viejo', nombre: 'Residente antiguo', permisos: [] },
     },
@@ -64,18 +64,20 @@ test('limpiarPermisos: solo vistas asignables, sin duplicados', () => {
 test('roles del sistema', () => {
   assert.ok(reglas.esRolSistema('superAdmin'));
   assert.ok(reglas.esRolSistema('Inquilino'));
-  assert.ok(!reglas.esRolSistema('Contador'));
+  assert.ok(!reglas.esRolSistema('Auditor'));
+  assert.ok(reglas.esRolSistema('Contador')); // rol del sistema (solo consulta)
 });
 
 test('list: el admin ve los del sistema y los de su conjunto (no los globales antiguos)', async () => {
   const { ctl } = armar();
   const r = await ctl.list(req('admin1', 'admin'));
   const nombres = r.data.map((x) => x.name).sort();
-  assert.deepStrictEqual(nombres, ['Contador', 'admin', 'propietario', 'superAdmin']);
+  // «contador» es del sistema y se crea solo al listar.
+  assert.deepStrictEqual(nombres, ['Auditor', 'admin', 'contador', 'propietario', 'superAdmin']);
   assert.strictEqual(r.data.find((x) => x.name === 'admin').sistema, true);
-  assert.strictEqual(r.data.find((x) => x.name === 'Contador').sistema, false);
+  assert.strictEqual(r.data.find((x) => x.name === 'Auditor').sistema, false);
   const todos = await ctl.list(req('root', 'superAdmin'));
-  assert.strictEqual(todos.data.length, 6);
+  assert.strictEqual(todos.data.length, 7);
 });
 
 test('roles del sistema: solo el superAdmin los edita y nadie los elimina', async () => {
@@ -101,16 +103,16 @@ test('roles personalizados: el admin solo gestiona los de su conjunto', async ()
   await assert.rejects(() => ctl.update(req('admin1', 'admin'), 'c2', { name: 'X' }));
   await assert.rejects(() => ctl.remove(req('admin1', 'admin'), 'c2'));
   assert.strictEqual(fb.data.mirror.roles.c2.nombre, 'Portero nocturno');
-  assert.strictEqual((await ctl.update(req('admin1', 'admin'), 'c1', { name: 'Contadora', permissions: [] })).success, true);
+  assert.strictEqual((await ctl.update(req('admin1', 'admin'), 'c1', { name: 'Auditora', permissions: [] })).success, true);
   assert.strictEqual((await ctl.remove(req('admin1', 'admin'), 'c1')).success, true);
 });
 
 test('nombres: no se repiten ni se usan los del sistema', async () => {
   const { ctl } = armar();
-  assert.match((await ctl.create(req('admin1', 'admin'), { name: 'contador' })).message, /Ya existe/);
+  assert.match((await ctl.create(req('admin1', 'admin'), { name: 'auditor' })).message, /Ya existe/);
   assert.match((await ctl.create(req('admin1', 'admin'), { name: 'Vigilante' })).message, /rol del sistema/);
   // En otro conjunto sí se puede usar el mismo nombre.
-  assert.strictEqual((await ctl.create(req('admin2', 'admin'), { name: 'Contador' })).success, true);
+  assert.strictEqual((await ctl.create(req('admin2', 'admin'), { name: 'Auditor' })).success, true);
 });
 
 test('el superAdmin crea el registro de un rol del sistema que falta (inquilino)', async () => {

@@ -9,7 +9,7 @@
  *    (Roles, Conjuntos, Monitoreo, Facturación) y las que todos ven (Inicio,
  *    Perfil, Configuración) no se guardan en un rol.
  */
-export const ROLES_SISTEMA = ['superadmin', 'admin', 'vigilante', 'propietario', 'inquilino'];
+export const ROLES_SISTEMA = ['superadmin', 'admin', 'vigilante', 'propietario', 'inquilino', 'contador'];
 
 export const VISTAS_ASIGNABLES = [
   '/app/payments', '/app/expenses', '/app/bulk-finance', '/app/kpi', '/app/reports',
@@ -62,3 +62,15 @@ export function limpiarPermisos(raw: any): Array<{ path: string; name: string; s
   }
   return out;
 }
+
+/**
+ * Rol del sistema «contador»: solo consulta (el ReadOnlyGuard bloquea sus
+ * escrituras). Estas son sus vistas; el registro se crea solo si falta.
+ */
+export const VISTAS_CONTADOR = ['/app/payments', '/app/expenses', '/app/kpi', '/app/reports', '/app/agreements'];
+export const ROL_CONTADOR = {
+  id: 'contador',
+  name: 'contador',
+  conjunto: '',
+  permissions: VISTAS_CONTADOR.map((path) => ({ path, status: true })),
+};

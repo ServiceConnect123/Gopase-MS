@@ -18,6 +18,11 @@ import { IS_PUBLIC_KEY } from './public.decorator';
  *   - Casos de soporte (/soporte*): pedir ayuda no cambia datos del conjunto.
  *   - superAdmin: nunca se le aplica (no pertenece a un conjunto).
  *
+ * Rol CONTADOR: siempre en solo lectura (ve Finanzas, Reportes, Pagos, Gastos
+ * y Acuerdos para su trabajo, pero no confirma, registra ni edita nada). Solo
+ * escribe en su sesión/perfil, anuncios, soporte y la consulta al asistente de
+ * Finanzas (POST que no cambia datos).
+ *
  * Como el flag viaja firmado en el JWT, no hay consulta extra por request. Un
  * token emitido ANTES de la suspensión no trae el flag; el corte efectivo de
  * ese usuario ocurre en su siguiente login (o al expirar el token).
@@ -28,6 +33,11 @@ export class ReadOnlyGuard implements CanActivate {
   // /anuncios solo registra que vio un anuncio, la gestión es del superAdmin;
   // /soporte: el admin suspendido también necesita pedir ayuda).
   private static readonly ESCRITURA_PERMITIDA = ['/billing', '/auth', '/profile', '/anuncios', '/soporte'];
+
+  // Contador: lo mismo, menos /billing (no paga la suscripción) y más el
+  // asistente de Finanzas, que es un POST de solo consulta.
+  private static readonly ESCRITURA_CONTADOR = ['/auth', '/profile', '/anuncios', '/soporte'];
+  private static readonly RUTAS_CONTADOR = ['/payments/finance-chat'];
 
   constructor(private readonly reflector: Reflector) {}
 
@@ -46,13 +56,20 @@ export class ReadOnlyGuard implements CanActivate {
     if (!esEscritura) return true;
 
     const user = req?.user;
+    const path = String(req?.route?.path ?? req?.originalUrl ?? req?.url ?? '').split('?')[0];
+    const seg = '/' + (path.split('/').filter(Boolean)[0] || '');
+
+    if (String(user?.rol || '').trim().toLowerCase() === 'contador') {
+      if (ReadOnlyGuard.ESCRITURA_CONTADOR.includes(seg)) return true;
+      if (ReadOnlyGuard.RUTAS_CONTADOR.some((r) => path === r || path.startsWith(r + '/'))) return true;
+      throw new ForbiddenException('El rol contador es de solo consulta: no puede crear, editar ni eliminar.');
+    }
+
     // Sin usuario (guard JWT desactivado) o token sin el flag: no restringe.
     if (!user || user.suspendido !== true) return true;
     // El superAdmin no pertenece a un conjunto; nunca se le aplica.
     if (String(user.rol || '').toLowerCase() === 'superadmin') return true;
 
-    const path = String(req?.route?.path ?? req?.originalUrl ?? req?.url ?? '').split('?')[0];
-    const seg = '/' + (path.split('/').filter(Boolean)[0] || '');
     if (ReadOnlyGuard.ESCRITURA_PERMITIDA.includes(seg)) return true;
 
     throw new ForbiddenException(
