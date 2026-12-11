@@ -164,7 +164,7 @@ export class HomeService {
       this.readReportesCompartido().catch(() => undefined);
     }
     if (hit) return Promise.resolve(hit.rows);
-    if (!this.reportesInFlight) return Promise.resolve([]);
+    if (!this.reportesInFlight || maxMsSinCopia <= 0) return Promise.resolve([]);
     return this.readReportesConTope(maxMsSinCopia);
   }
 
@@ -231,6 +231,19 @@ export class HomeService {
   }
 
   /** Determina el vigilante en turno a partir de la hoja reportes. */
+  /** Vigilante en turno según la minuta abierta del conjunto (la más reciente). */
+  private vigilanteDeMinuta(minutas: any[], conjunto: string, usuarios: DashboardUser[]): { nombre: string; phone: string | null } | null {
+    const norm = (s: any) => String(s ?? '').trim().toLowerCase();
+    if (!conjunto) return null;
+    const abiertas = (Array.isArray(minutas) ? minutas : [])
+      .filter((m) => m && m.estado === 'abierta' && norm(m.conjunto) === norm(conjunto))
+      .sort((a, b) => String(b.fechaApertura ?? b.id ?? '').localeCompare(String(a.fechaApertura ?? a.id ?? '')));
+    const m = abiertas[0];
+    if (!m) return null;
+    const u = usuarios.find((x) => norm(x.username) === norm(m.vigilante));
+    return { nombre: String(m.vigilanteNombre || u?.name || m.vigilante || 'Vigilante'), phone: u?.phone || null };
+  }
+
   private resolveVigilanteEnTurno(reportes: any[], usuarios: DashboardUser[]): { nombre: string; phone: string | null } {
     const surveillance = reportes.filter((r) => String(r.dato_7 ?? r[6] ?? '') === 'Reporte Vigilancia');
     surveillance.sort((a, b) => {
@@ -307,7 +320,7 @@ export class HomeService {
     // de Firebase (rápido y consistente con Pagos); solo 'reportes' sigue en
     // Sheets. El propietario no necesita pagos ni el reporte global.
     const esPropietario = role === 'propietario';
-    const [userDocs, pagoDocs, reporteRows, reporte] = await Promise.all([
+    const [userDocs, pagoDocs, reporteRows, reporte, minutas] = await Promise.all([
       this.payments.readCollection<any>('usuarios'),
       // Solo los pagos del conjunto (índice por conjunto), no los de todos.
       esPropietario
@@ -315,14 +328,19 @@ export class HomeService {
         : scopeGlobal
           ? this.payments.readCollection<any>('pagos')
           : this.payments.datosDelAlcance(complex || '').then((d) => d.pagos as any[]),
-      this.readReportesSinBloquear(),
+      // Sheets 'reportes' (sistema viejo del turno): solo si ya hay copia, sin
+      // esperar. Antes, sin copia, cada Inicio esperaba hasta 1,5 s a Sheets.
+      this.readReportesSinBloquear(0),
       esPropietario ? Promise.resolve(null) : this.payments.getAlDiaReport(complex || '', scopeGlobal),
+      // El turno de hoy sale de la minuta abierta (Firebase).
+      this.payments.readCollection<any>('minutas').catch(() => [] as any[]),
     ]);
 
     const allUsers = userDocs.map((u) => this.mapUsuario(u));
     const pagos = pagoDocs.map((p) => this.mapPago(p));
 
-    const vigilanteEnTurno = this.resolveVigilanteEnTurno(reporteRows, allUsers);
+    const vigilanteEnTurno =
+      this.vigilanteDeMinuta(minutas, complex || '', allUsers) || this.resolveVigilanteEnTurno(reporteRows, allUsers);
 
     // Filtrado por rol/conjunto. Se filtra por conjunto salvo en modo global
     // (superAdmin viendo "Todos"). Un superAdmin con conjunto elegido filtra
