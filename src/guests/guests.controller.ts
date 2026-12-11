@@ -5,6 +5,10 @@ import { Public } from '../auth/public.decorator';
 import { assertConjuntoPermitido } from '../auth/wsp-access.guard';
 import { conjuntoPropioDelRequest } from '../auth/conjunto-scope';
 import { GuestsService } from './guests.service';
+import { WhatsappService } from '../whatsapp/whatsapp.service';
+import { PaymentsService } from '../payments/payments.service';
+import { PropertiesService } from '../properties/properties.service';
+import { residentesParaPorteria } from './residentes-porteria.rules';
 
 const rolDe = (req: any) => String(req?.user?.rol || '').toLowerCase();
 const esResidente = (req: any) => ['propietario', 'inquilino'].includes(rolDe(req));
@@ -24,6 +28,9 @@ export class GuestsController {
   constructor(
     private readonly guests: GuestsService,
     private readonly firebase: FirebaseService,
+    private readonly whatsapp: WhatsappService,
+    private readonly payments: PaymentsService,
+    private readonly properties: PropertiesService,
   ) {}
 
   /** El residente solo toca sus invitados; portería/admin, los de su conjunto. */
@@ -53,6 +60,21 @@ export class GuestsController {
     }
     const data = await this.guests.list(filtros);
     return { success: true, data };
+  }
+
+  @ApiOperation({ summary: 'Portería: residentes del conjunto y si están al día (si el admin lo habilitó; sin montos)' })
+  @ApiQuery({ name: 'conjunto', required: false, description: 'Solo superAdmin' })
+  @Get('residentes')
+  async residentes(@Req() req: any, @Query('conjunto') conjuntoQ?: string) {
+    if (req?.user && !esPorteria(req)) throw new ForbiddenException('Solo la portería y la administración.');
+    const conjunto = req?.user && rolDe(req) !== 'superadmin'
+      ? String((await conjuntoPropioDelRequest(req, this.firebase)) || '')
+      : String(conjuntoQ || '');
+    if (!conjunto) return { success: true, habilitado: false, data: [] };
+    const habilitado = await this.properties.porteriaVeEstado(conjunto);
+    if (!habilitado) return { success: true, habilitado: false, data: [] };
+    const lista = await this.payments.getAdminList(conjunto, new Date().getFullYear(), false);
+    return { success: true, habilitado: true, data: residentesParaPorteria(lista) };
   }
 
   @ApiOperation({ summary: 'Enlace público del invitado: su QR mientras sirve (sin sesión)' })
@@ -103,6 +125,41 @@ export class GuestsController {
     const dto = { ...(body || {}) };
     if (req?.user && esResidente(req)) dto.propietario = String(req.user.sub || '');
     return this.guests.create(dto);
+  }
+
+  @ApiOperation({ summary: 'Crear un grupo de invitados (cumpleaños, reunión): un QR por persona' })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        nombre: { type: 'string', example: 'Cumpleaños de Sofía' },
+        fecha: { type: 'string', example: '2026-12-20' },
+        nota: { type: 'string' },
+        propietario: { type: 'string', description: 'anfitrión (lo toma del token si es residente)' },
+        invitados: { type: 'array', items: { type: 'object', properties: { nombre: { type: 'string' }, telefono: { type: 'string' }, placa: { type: 'string' } } } },
+      },
+      required: ['nombre', 'fecha', 'invitados'],
+    },
+  })
+  @Post('grupo')
+  async crearGrupo(@Req() req: any, @Body() body: any) {
+    const dto = { ...(body || {}) };
+    if (req?.user && esResidente(req)) dto.propietario = String(req.user.sub || '');
+    if (!dto.propietario) throw new ForbiddenException('Falta el anfitrión.');
+    return this.guests.crearGrupo(dto);
+  }
+
+  @ApiOperation({ summary: 'Enviar por WhatsApp (número del conjunto) el pase a cada invitado del grupo' })
+  @Post('grupo/:grupoId/enviar')
+  async enviarGrupo(@Req() req: any, @Param('grupoId') grupoId: string, @Body() body: any) {
+    const lista = await this.guests.delGrupo(String(grupoId));
+    if (!lista.length) throw new NotFoundException('El grupo no existe.');
+    await this.invitadoPermitido(req, lista[0], 'residente');
+    return this.guests.enviarGrupo(
+      String(grupoId),
+      (tel, texto, conjunto) => this.whatsapp.sendMessage(tel, texto, conjunto),
+      { reenviar: body?.reenviar === true },
+    );
   }
 
   @ApiOperation({ summary: 'QR del invitado para compartir: imagen, código, enlace y mensaje de WhatsApp' })

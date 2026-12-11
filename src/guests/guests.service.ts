@@ -18,6 +18,8 @@ import { frontendUrl } from '../common/app-env';
  * Agregados con el QR de invitados (ver ./guest-qr):
  *   conjunto (del anfitrión; los registros viejos lo derivan del anfitrión),
  *   qr { codigo, creadoEn, anulado, usadoEn }, ingresoPor, ingresoEn
+ * Grupos de invitados (un QR por persona, p. ej. un cumpleaños):
+ *   grupoId, grupoNombre, telefono (para enviarle su pase), enviadoWsp, enviadoEn
  */
 const MIRROR_INVITADOS = 'mirror/invitados';
 const MIRROR_USERS = 'mirror/usuarios';
@@ -56,6 +58,9 @@ export class GuestsService {
       horaIngreso: dto.horaIngreso ?? '',
       nota: dto.nota ?? '',
       conjunto: String(dto.conjunto ?? ''),
+      telefono: String(dto.telefono ?? '').replace(/\D/g, '').slice(0, 15),
+      ...(dto.grupoId ? { grupoId: String(dto.grupoId), grupoNombre: String(dto.grupoNombre ?? '').slice(0, 80) } : {}),
+      ...(dto.enviadoWsp ? { enviadoWsp: true, enviadoEn: String(dto.enviadoEn ?? '') } : {}),
       ...(dto.qr ? { qr: dto.qr } : {}),
       _fbWrite: true,
     };
@@ -144,7 +149,7 @@ export class GuestsService {
     try {
       // Merge por campo presente (marcar ingreso solo toca estado/horaIngreso).
       const patch: Record<string, any> = { _fbWrite: true };
-      ['nombre', 'placa', 'fecha', 'propietario', 'parcela', 'estado', 'horaIngreso', 'nota'].forEach((f) => {
+      ['nombre', 'placa', 'fecha', 'propietario', 'parcela', 'estado', 'horaIngreso', 'nota', 'telefono'].forEach((f) => {
         if (dto[f] !== undefined) patch[f] = dto[f];
       });
       await ref.update(patch);
@@ -204,8 +209,105 @@ export class GuestsService {
       parcela: String(inv.parcela || host?.parcela || ''),
       conjunto: this.conjuntoDe(inv, usuarios),
       codigo: inv.qr?.codigo || '',
+      // Invitado de un grupo: portería ve «Cumpleaños de Sofía · 3 de 12 llegaron».
+      ...(inv.grupoId ? { grupo: await this.resumenGrupo(String(inv.grupoId), String(inv.grupoNombre || '')) } : {}),
       ...v,
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Grupos de invitados
+  // ---------------------------------------------------------------------------
+
+  /** Invitados de un grupo. */
+  async delGrupo(grupoId: string): Promise<any[]> {
+    const snap = await this.firebase.db().ref(MIRROR_INVITADOS).get();
+    return (Object.values(snap.exists() ? snap.val() || {} : {}) as any[]).filter((g) => String(g?.grupoId || '') === grupoId);
+  }
+
+  async resumenGrupo(grupoId: string, nombre = ''): Promise<{ id: string; nombre: string; total: number; llegaron: number }> {
+    const lista = await this.delGrupo(grupoId);
+    return {
+      id: grupoId,
+      nombre: nombre || String(lista[0]?.grupoNombre || ''),
+      total: lista.length,
+      llegaron: lista.filter((g) => g.estado === 'Ingresó').length,
+    };
+  }
+
+  /**
+   * Crea un grupo con sus invitados en una sola llamada: mismo anfitrión,
+   * fecha y nota; cada persona con su propio QR (y teléfono si lo dieron).
+   */
+  async crearGrupo(dto: {
+    propietario: string; nombre: string; fecha: string; nota?: string;
+    invitados: Array<{ nombre: string; telefono?: string; placa?: string }>;
+  }): Promise<Resultado> {
+    if (!this.firebase.isEnabled()) return { success: false, message: 'Servicio no disponible.' };
+    const nombreGrupo = String(dto?.nombre ?? '').trim();
+    if (!nombreGrupo) return { success: false, message: 'Ponle un nombre al grupo (p. ej. «Cumpleaños de Sofía»).' };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dto?.fecha ?? ''))) return { success: false, message: 'Elige la fecha.' };
+    const personas = (Array.isArray(dto?.invitados) ? dto.invitados : [])
+      .map((p) => ({ nombre: String(p?.nombre ?? '').trim(), telefono: String(p?.telefono ?? ''), placa: String(p?.placa ?? '').trim() }))
+      .filter((p) => p.nombre);
+    if (!personas.length) return { success: false, message: 'Agrega al menos un invitado.' };
+    if (personas.length > 60) return { success: false, message: 'Máximo 60 invitados por grupo.' };
+    const host = (await this.usuarios())[this.safeKey(dto.propietario)];
+    const grupoId = `g_${Date.now()}`;
+    const ids: string[] = [];
+    try {
+      const usados = new Set<string>();
+      for (let i = 0; i < personas.length; i++) {
+        const p = personas[i];
+        const id = `${grupoId}_${i + 1}`;
+        let codigo = await this.codigoLibre();
+        for (let k = 0; k < 20 && usados.has(codigo); k++) codigo = generarCodigo();
+        usados.add(codigo);
+        await this.firebase.db().ref(`${MIRROR_INVITADOS}/${this.safeKey(id)}`).set(this.buildRecord({
+          id, nombre: p.nombre, placa: p.placa, telefono: p.telefono, fecha: dto.fecha, nota: dto.nota ?? '',
+          propietario: dto.propietario, conjunto: host?.conjunto || '', parcela: host?.parcela || '',
+          estado: 'Pendiente', horaIngreso: '', grupoId, grupoNombre: nombreGrupo,
+          qr: { codigo, creadoEn: new Date().toISOString(), anulado: false },
+        }));
+        ids.push(id);
+      }
+      return { success: true, grupoId, ids, message: `Grupo «${nombreGrupo}» creado con ${ids.length} invitado${ids.length === 1 ? '' : 's'}.` };
+    } catch (err: any) {
+      this.logger.error(`[guests] crearGrupo falló: ${err?.message}`);
+      return { success: false, message: err?.message || 'No se pudo crear el grupo.', grupoId, ids };
+    }
+  }
+
+  /**
+   * Envía a cada invitado del grupo su pase por WhatsApp desde el número del
+   * conjunto, uno a uno y con pausa entre mensajes (en segundo plano). Solo a
+   * quienes tienen teléfono y aún no lo recibieron (salvo `reenviar`).
+   */
+  async enviarGrupo(
+    grupoId: string,
+    enviar: (telefono: string, texto: string, conjunto: string) => Promise<boolean>,
+    opts: { reenviar?: boolean; pausaMs?: number; esperar?: boolean } = {},
+  ): Promise<Resultado> {
+    const lista = (await this.delGrupo(grupoId)).filter((g) => String(g.telefono || '').length >= 7 && (opts.reenviar || !g.enviadoWsp));
+    if (!lista.length) return { success: false, message: 'No hay invitados con teléfono pendientes de envío.' };
+    const pausa = opts.pausaMs ?? 4000;
+    const trabajo = (async () => {
+      for (const g of lista) {
+        try {
+          const c = await this.compartir(String(g.id));
+          if (!c.success) continue;
+          const ok = await enviar(String(g.telefono), String(c.data.textoWhatsapp), String(c.data.conjunto || ''));
+          if (ok) {
+            await this.firebase.db().ref(`${MIRROR_INVITADOS}/${this.safeKey(g.id)}`).update({ enviadoWsp: true, enviadoEn: new Date().toISOString(), _fbWrite: true });
+          }
+        } catch (err: any) {
+          this.logger.warn(`[guests] envío del grupo ${grupoId} a ${g.id} falló: ${err?.message}`);
+        }
+        if (pausa) await new Promise((r) => setTimeout(r, pausa));
+      }
+    })();
+    if (opts.esperar) await trabajo;
+    return { success: true, enCola: lista.length, message: `Enviando ${lista.length} pase${lista.length === 1 ? '' : 's'} por WhatsApp.` };
   }
 
   /**
