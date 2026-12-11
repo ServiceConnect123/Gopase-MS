@@ -42,7 +42,7 @@ const colorValido = (c?: string) => (/^#[0-9a-f]{6}$/i.test(String(c || '')) ? S
 
 /** Iniciales para cuando el conjunto no ha subido logo. */
 const iniciales = (s: string) =>
-  String(s || '').replace(/conjunto|residencial|edificio|condominio/gi, ' ').trim().split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0].toUpperCase()).join('') || 'GP';
+  String(s || '').replace(/conjunto|residencial|edificio|condominio/gi, ' ').split(/[^0-9A-Za-zÀ-ÿ]+/).filter((p) => p && !['de', 'del', 'la', 'las', 'el', 'los', 'y'].includes(p.toLowerCase())).slice(0, 2).map((p) => p[0].toUpperCase()).join('') || 'GP';
 
 export function pdfPazYSalvo(d: DatosPazYSalvoPdf): Buffer {
   const W = 612, H = 792;

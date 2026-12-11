@@ -191,7 +191,7 @@ export class PazYSalvoService {
 
     const hasta = pagadoHasta(d.codigosPorAnio, d.actualIdx);
     const tieneExtra = d.cuotasExtra.length > 0;
-    const documento = [u.documentType, u.documentNumber].filter(Boolean).join(' ').trim();
+    const documento = [u.docType ?? u.documentType, u.docNum ?? u.documentNumber].map((x) => String(x ?? '').trim()).filter(Boolean).join(' ');
     const qr = QRCode.create(this.urlVerificacion(cert.codigo), { errorCorrectionLevel: 'M' });
     const lado = qr.modules.size;
     const modulos: boolean[][] = Array.from({ length: lado }, (_, r) =>

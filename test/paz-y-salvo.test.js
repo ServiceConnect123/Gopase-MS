@@ -98,7 +98,7 @@ function montar({ datos, marca = {} } = {}) {
 }
 
 const datosAlDia = {
-  usuario: { usuario: 'ana', nombre: 'Ana Ruiz', parcela: 'Casa 12', conjunto: 'Los Pinos', documentType: 'CC', documentNumber: '123' },
+  usuario: { usuario: 'ana', nombre: 'Ana Ruiz', parcela: 'Casa 12', conjunto: 'Los Pinos', docType: 'CC', docNum: '123' },
   cuenta: { estado: 'al_dia', mesesMora: [] },
   codigosPorAnio: { 2026: 'pppppppppppm' }, actualIdx: 2026 * 12 + 11,
   pagosPorConfirmar: 0, acuerdos: [], cuotasExtra: [],
