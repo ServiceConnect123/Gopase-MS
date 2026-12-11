@@ -73,7 +73,7 @@ export class AvisosController {
   @ApiOperation({ summary: 'Guardar la marca del conjunto (logos en base64; "" quita el logo)' })
   @Put('marca')
   async guardarMarca(@Req() req: any, @Body() body: any) {
-    return this.avisos.guardarMarca(await this.conjuntoDe(req, body?.conjunto), body || {});
+    return this.avisos.guardarMarca(await this.conjuntoDe(req, body?.conjunto), body || {}, this.autor(req, body));
   }
 
   @ApiOperation({ summary: 'Vista previa del aviso como imagen PNG (data URL)' })

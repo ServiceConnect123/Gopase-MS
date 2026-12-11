@@ -113,6 +113,8 @@ export function acuerdoVigente(acuerdos: any[], hoy: Date): AcuerdoVigente | nul
     const algunaPagada = cuotas.some((c) => c.estado === 'pagado');
     const abono = String(ag.abonoInicialEstado || '');
     if ((abono === 'pendiente' || abono === 'no_aplica') && !algunaPagada) continue; // por aceptar
+    // Acuerdo que se firma en la app: sin la firma del propietario todavía no rige.
+    if (ag.requiereFirma === true && !ag?.firmaPropietario?.fecha) continue;
     const gracia = Number(ag.diasGracia ?? 5);
     const cuotaVencida = cuotas.some((c) => {
       if (c.estado === 'pagado' || c.estado === 'en_revision' || c.estado === 'parcial') return false;

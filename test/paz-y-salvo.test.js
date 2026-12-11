@@ -52,11 +52,11 @@ test('código: 8 caracteres sin letras confusas, se acepta escrito de cualquier 
 });
 
 test('vigencia y estado del certificado', () => {
-  assert.strictEqual(R.venceEl(new Date(2026, 11, 11), 30), '2027-01-10');
-  assert.strictEqual(R.venceEl(new Date(2026, 11, 11), 999), '2027-01-10', 'fuera de rango = 30 días');
-  assert.strictEqual(R.estadoCertificado({ vence: '2026-12-11' }, new Date(2026, 11, 11)), 'vigente', 'vale hasta el último día inclusive');
-  assert.strictEqual(R.estadoCertificado({ vence: '2026-12-10' }, new Date(2026, 11, 11)), 'vencido');
-  assert.strictEqual(R.estadoCertificado({ vence: '2027-12-10', anulado: true }, new Date(2026, 11, 11)), 'anulado');
+  assert.strictEqual(R.venceEl(new Date(2026, 11, 11, 12), 30), '2027-01-10');
+  assert.strictEqual(R.venceEl(new Date(2026, 11, 11, 12), 999), '2027-01-10', 'fuera de rango = 30 días');
+  assert.strictEqual(R.estadoCertificado({ vence: '2026-12-11' }, new Date(2026, 11, 11, 12)), 'vigente', 'vale hasta el último día inclusive');
+  assert.strictEqual(R.estadoCertificado({ vence: '2026-12-10' }, new Date(2026, 11, 11, 12)), 'vencido');
+  assert.strictEqual(R.estadoCertificado({ vence: '2027-12-10', anulado: true }, new Date(2026, 11, 11, 12)), 'anulado');
   assert.strictEqual(R.nombreReservado('Ana María Rojas Díaz'), 'Ana M. R. D.');
   assert.strictEqual(R.fechaLarga('2026-12-11'), '11 de diciembre de 2026');
 });
@@ -106,7 +106,7 @@ const datosAlDia = {
 
 test('expedir: guarda el certificado, reutiliza el vigente y la verificación pública no muestra el nombre completo', async () => {
   const { svc, store } = montar({ datos: datosAlDia });
-  const hoy = new Date(2026, 11, 11);
+  const hoy = new Date(2026, 11, 11, 12);
   const a = await svc.expedir('ana', { por: 'ana', rol: 'propietario' }, hoy);
   assert.strictEqual(a.numero, 'PS-2026-0001');
   assert.strictEqual(a.vence, '2027-01-10');
@@ -123,7 +123,7 @@ test('expedir: guarda el certificado, reutiliza el vigente y la verificación p�
   assert.strictEqual(v.propietario, 'Ana R.');
   assert.strictEqual(v.unidad, 'Casa 12');
   assert.strictEqual(v.valor, undefined);
-  assert.strictEqual((await svc.verificar(a.codigo, new Date(2027, 0, 11))).estado, 'vencido');
+  assert.strictEqual((await svc.verificar(a.codigo, new Date(2027, 0, 11, 12))).estado, 'vencido');
   await svc.anular(a.codigo, 'admin');
   assert.strictEqual((await svc.verificar(a.codigo, hoy)).estado, 'anulado');
   assert.strictEqual((await svc.verificar('ZZZZ-ZZZZ', hoy)).valido, false);
@@ -140,4 +140,52 @@ test('expedir: con acuerdo activo o en mora responde 400 con los motivos y no gu
   const est = await svc.estado('ana');
   assert.strictEqual(est.elegible, false);
   assert.strictEqual(est.vigente, null);
+});
+
+// ── Firma dibujada en la app ──
+const F = require(path.join(__dirname, '../dist/avisos/firma.js'));
+
+test('firma: valida los trazos y dibuja un PNG transparente', async () => {
+  assert.strictEqual(F.validarTrazos({ ancho: 600, alto: 200, trazos: [] }).ok, false);
+  assert.match(F.validarTrazos({ ancho: 600, alto: 200, trazos: [[[10, 10], [12, 12]]] }).error, /muy corta/);
+  assert.strictEqual(F.validarTrazos({ ancho: 5, alto: 200, trazos: [[[1, 1]]] }).ok, false);
+  const v = F.validarTrazos({ ancho: 600, alto: 200, trazos: [[[20, 150], [120, 40], [220, 160], [320, 60], [9999, 80]]] });
+  assert.strictEqual(v.ok, true);
+  assert.strictEqual(v.firma.trazos[0][4][0], 600, 'los puntos fuera del lienzo se recortan');
+  const png = await F.pngFirma(v.firma);
+  assert.match(png, /^data:image\/png;base64,/);
+  const meta = await require('sharp')(Buffer.from(png.split(',')[1], 'base64')).metadata();
+  assert.ok(meta.hasAlpha && meta.width <= 600 && meta.height <= 200);
+});
+
+function montarMarca(inicial = {}) {
+  const data = { ...inicial };
+  const ref = () => ({
+    get: async () => ({ exists: () => true, val: () => data }),
+    update: async (v) => Object.assign(data, v),
+  });
+  const fb = { db: () => ({ ref }), liveValues: async () => [{ id: 'c1', nombre: 'Los Pinos' }] };
+  const { AvisosService } = require(path.join(__dirname, '../dist/avisos/avisos.service.js'));
+  const svc = new AvisosService(fb, {}, {});
+  svc.conjunto = async () => ({ key: 'c1', nombre: 'Los Pinos', driveFolderId: '' });
+  return { svc, data };
+}
+const trazos = { ancho: 600, alto: 200, trazos: [[[20, 150], [120, 40], [220, 160], [320, 60]]] };
+
+test('marca: firmar guarda quién y cuándo; cambiar el firmante borra la firma', async () => {
+  const { svc, data } = montarMarca({});
+  assert.match((await svc.guardarMarca('Los Pinos', { firmaTrazos: trazos }, { usuario: 'admin1' })).message, /nombre de quien firma/);
+  const r = await svc.guardarMarca('Los Pinos', { firmanteNombre: 'Luis Pérez', firmaTrazos: trazos }, { usuario: 'admin1' });
+  assert.strictEqual(r.success, true);
+  assert.match(data.firma, /^data:image\/png/);
+  assert.strictEqual(data.firmaNombre, 'Luis Pérez');
+  assert.strictEqual(data.firmaPor, 'admin1');
+  await svc.guardarMarca('Los Pinos', { firmanteNombre: 'Luis Pérez', nit: '900' }, { usuario: 'admin1' });
+  assert.ok(data.firma, 'guardar otros datos no borra la firma');
+  await svc.guardarMarca('Los Pinos', { firmanteNombre: 'Ana Gómez' }, { usuario: 'admin2' });
+  assert.strictEqual(data.firma, '', 'otra persona firma: la firma anterior se quita');
+  await svc.guardarMarca('Los Pinos', { firmaTrazos: trazos }, { usuario: 'admin2' });
+  assert.strictEqual(data.firmaNombre, 'Ana Gómez');
+  await svc.guardarMarca('Los Pinos', { firma: '' }, { usuario: 'admin2' });
+  assert.strictEqual(data.firma, '');
 });

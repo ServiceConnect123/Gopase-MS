@@ -764,7 +764,7 @@ export class PaymentsController {
 
   @ApiOperation({ summary: 'El propietario se acoge a un acuerdo: abono (si hay) y meses cubiertos al día' })
   @Post('agreement-accept')
-  async agreementAccept(@Req() req: any, @Body() body: { acuerdoId: string; usuario?: string; comprobanteUrl?: string }) {
+  async agreementAccept(@Req() req: any, @Body() body: { acuerdoId: string; usuario?: string; comprobanteUrl?: string; firmaTrazos?: any; acepto?: boolean }) {
     // El propietario solo puede acogerse a SUS acuerdos: el usuario sale del
     // token (uid -> mirror/usuarios/<uid>.usuario), no del cuerpo de la petición.
     let usuario = String(body.usuario || '');
@@ -777,7 +777,16 @@ export class PaymentsController {
         /* sin perfil: se usa el del cuerpo y se valida contra el acuerdo */
       }
     }
-    return this.payments.acogerseAcuerdo({ acuerdoId: body.acuerdoId, usuario, comprobanteUrl: body.comprobanteUrl });
+    const ip = String(req?.headers?.['x-forwarded-for'] || req?.ip || '').split(',')[0].trim();
+    return this.payments.acogerseAcuerdo({
+      acuerdoId: body.acuerdoId,
+      usuario,
+      comprobanteUrl: body.comprobanteUrl,
+      firmaTrazos: body.firmaTrazos,
+      acepto: body.acepto === true,
+      ip,
+      dispositivo: String(req?.headers?.['user-agent'] || ''),
+    });
   }
 
   @ApiOperation({ summary: 'Finaliza un acuerdo por incumplimiento (admin)' })

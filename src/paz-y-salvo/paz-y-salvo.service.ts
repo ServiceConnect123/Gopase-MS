@@ -8,12 +8,14 @@ import { AvisosService } from '../avisos/avisos.service';
 import { frontendUrl } from '../common/app-env';
 import type { ImagenPdf } from '../payments/pdf/pdf-mini';
 import { pdfPazYSalvo } from './paz-y-salvo-pdf';
+import { estadoDocumentoAcuerdo } from '../agreements/acuerdo-documento.rules';
 import {
   Elegibilidad,
   codigoValido,
   estadoCertificado,
   evaluarElegibilidad,
   fechaISO,
+  fechaLarga,
   nombreMes,
   nombreReservado,
   numeroCertificado,
@@ -100,13 +102,13 @@ export class PazYSalvoService {
     };
   }
 
-  /** Logo de la marca (data URL PNG) → píxeles para el PDF. */
-  private async logoPdf(dataUrl: string): Promise<ImagenPdf | null> {
+  /** Imagen de la marca (data URL PNG: logo, firma, sello) → píxeles para el PDF. */
+  private async logoPdf(dataUrl: string, max = 240): Promise<ImagenPdf | null> {
     const m = /^data:image\/[a-z+]+;base64,(.+)$/i.exec(String(dataUrl || ''));
     if (!m) return null;
     try {
       const { data, info } = await sharp(Buffer.from(m[1], 'base64'))
-        .resize(240, 240, { fit: 'inside', withoutEnlargement: true })
+        .resize(max, max, { fit: 'inside', withoutEnlargement: true })
         .ensureAlpha()
         .raw()
         .toBuffer({ resolveWithObject: true });
@@ -223,6 +225,14 @@ export class PazYSalvoService {
         cargo: marca.firmanteCargo || 'Administrador(a) y representante legal',
         documento: marca.firmanteDocumento,
       },
+      // La firma solo vale si la hizo la persona que hoy firma.
+      ...(marca.firma && marca.firmaNombre && marca.firmaNombre === marca.firmanteNombre
+        ? {
+          firma: await this.logoPdf(marca.firma, 600),
+          firmaConstancia: `Firmado electrónicamente en GoPase por ${marca.firmaNombre} el ${fechaLarga(marca.firmaEn ? fechaISO(new Date(marca.firmaEn)) : '')}.`,
+        }
+        : {}),
+      sello: await this.logoPdf(marca.sello, 240),
       qr: modulos,
       urlVerificacion: this.urlVerificacion(cert.codigo).replace(/^https?:\/\//, ''),
     });
@@ -244,11 +254,12 @@ export class PazYSalvoService {
     const codigo = codigoValido(codigoRaw);
     if (!codigo) return { success: true, valido: false, motivo: 'El código no tiene el formato correcto.' };
     const snap = await this.firebase.db().ref(`${RUTA}/${codigo.replace('-', '')}`).get();
-    if (!snap.exists()) return { success: true, valido: false, motivo: 'No existe un paz y salvo con ese código.' };
+    if (!snap.exists()) return this.verificarOtroDocumento(codigo);
     const c = snap.val() || {};
     const estado = estadoCertificado(c, hoy);
     return {
       success: true,
+      tipo: 'paz_y_salvo',
       valido: estado === 'vigente',
       estado,
       codigo,
@@ -258,6 +269,29 @@ export class PazYSalvoService {
       propietario: nombreReservado(c.nombre),
       expedido: c.expedido,
       vence: c.vence,
+    };
+  }
+
+  /** Otros documentos con código (acuerdos de pago). */
+  private async verificarOtroDocumento(codigo: string) {
+    const idx = (await this.firebase.db().ref(`mirror/documentosVerificables/${codigo.replace('-', '')}`).get()).val();
+    if (!idx || idx.tipo !== 'acuerdo') return { success: true, valido: false, motivo: 'No existe un documento con ese código.' };
+    const a = (await this.firebase.db().ref(`mirror/acuerdos/${String(idx.id).replace(/[.#$/\[\]]/g, '_')}`).get()).val();
+    if (!a) return { success: true, valido: false, motivo: 'El acuerdo ya no existe.' };
+    const u: any = (await this.firebase.db().ref(`mirror/usuarios/${String(a.usuario || '').replace(/[.#$/\[\]]/g, '_')}`).get()).val() || {};
+    const estado = estadoDocumentoAcuerdo(a);
+    return {
+      success: true,
+      tipo: 'acuerdo',
+      valido: estado === 'activo' || estado === 'cumplido',
+      estado,
+      codigo,
+      numero: a.numero || '',
+      conjunto: a.conjunto || '',
+      unidad: a.unidad || u.parcela || '',
+      propietario: nombreReservado(u.nombre || a.usuario),
+      expedido: String(a.createdAt || '').slice(0, 10),
+      firmadoPropietario: a.firmaPropietario?.fecha ? fechaISO(new Date(a.firmaPropietario.fecha)) : '',
     };
   }
 

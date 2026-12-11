@@ -27,6 +27,10 @@ export interface DatosPazYSalvoPdf {
   vence: string;
   solicitadoPara?: string;
   firmante: { nombre: string; cargo: string; documento?: string };
+  /** Firma dibujada en la app y su constancia («Firmado electrónicamente…»). */
+  firma?: ImagenPdf | null;
+  firmaConstancia?: string;
+  sello?: ImagenPdf | null;
   /** Módulos del QR (true = negro). */
   qr: boolean[][];
   urlVerificacion: string;
@@ -177,11 +181,22 @@ export function pdfPazYSalvo(d: DatosPazYSalvoPdf): Buffer {
   doc.texto(qx + qrLado / 2, base, `Código ${d.codigo}`, S, 8.5, C.suave, 'centro');
 
   const fx = L, fw = ancho - qrLado - 40;
-  doc.linea(fx, base + 50, fx + fw * 0.75, base + 50, C.texto, 0.9);
+  const anchoLinea = fw * 0.75;
+  const encajar = (img: ImagenPdf, x: number, y: number, w: number, h: number, alinear: 'izq' | 'centro') => {
+    const k = Math.min(w / img.ancho, h / img.alto);
+    const iw = img.ancho * k, ih = img.alto * k;
+    doc.imagen(img, alinear === 'centro' ? x + (w - iw) / 2 : x, y + (h - ih) / 2, iw, ih);
+  };
+  // Firma sobre la línea (un poco montada, como firmada a mano).
+  if (d.firma) encajar(d.firma, fx + 6, base + 44, anchoLinea - 12, 54, 'izq');
+  // Sello entre la firma y el QR.
+  if (d.sello) encajar(d.sello, qx - 92, base + 14, 78, 78, 'centro');
+  doc.linea(fx, base + 50, fx + anchoLinea, base + 50, C.texto, 0.9);
   doc.texto(fx, base + 34, doc.ajustar(d.firmante.nombre || 'Administración', B, 11, fw), B, 11, C.texto);
   const cargo = [d.firmante.cargo || 'Administración', d.firmante.documento ? `C.C. ${d.firmante.documento}` : ''].filter(Boolean).join(' · ');
   doc.texto(fx, base + 20, doc.ajustar(cargo, R, 9.5, fw), R, 9.5, C.suave);
   doc.texto(fx, base + 6, doc.ajustar(d.conjunto, R, 9.5, fw), R, 9.5, C.suave);
+  if (d.firmaConstancia) doc.texto(fx, base - 8, doc.ajustar(d.firmaConstancia, R, 8, fw + 40), R, 8, C.tenue);
 
   // ── Pie ──
   doc.linea(L, 72, Rr, 72, C.lineaSuave, 0.75);

@@ -29,6 +29,7 @@ import { ReportsService } from '../reports/reports.service';
 import { FundsService, DEFAULT_FUND_NAME } from '../funds/funds.service';
 import { ReceiptData } from '../notifications/receipt-image.generator';
 import { frontendUrl } from '../common/app-env';
+import { pngFirma, validarTrazos } from '../avisos/firma';
 import { claveDuplicado } from './duplicados.rules';
 import { etiquetaMes, mesAnioDeConcepto, MovimientoHistorial, moverConcepto, pagoQueOcupa } from './mover-mes.rules';
 
@@ -2564,7 +2565,16 @@ export class PaymentsService {
    * El propietario se acoge a un acuerdo: si hay abono crea su pago Pendiente
    * (comprobante obligatorio), deja el acuerdo activo y cubre sus meses (CA 1).
    */
-  async acogerseAcuerdo(input: { acuerdoId: string; usuario: string; comprobanteUrl?: string }): Promise<{
+  async acogerseAcuerdo(input: {
+    acuerdoId: string;
+    usuario: string;
+    comprobanteUrl?: string;
+    /** Acuerdos que se firman en la app: trazos de la firma y aceptación expresa. */
+    firmaTrazos?: any;
+    acepto?: boolean;
+    ip?: string;
+    dispositivo?: string;
+  }): Promise<{
     success: boolean; message?: string; pagoId?: string; mesesCubiertos?: string[];
   }> {
     const db = this.firebase.db();
@@ -2580,6 +2590,21 @@ export class PaymentsService {
     }
     if (['en_revision', 'aceptado'].includes(String(acuerdo.abonoInicialEstado))) {
       return { success: false, message: 'Ya te acogiste a este acuerdo.' };
+    }
+    // Firma del propietario (antes de registrar nada): sin firma no se acoge.
+    let firmaPropietario: Record<string, any> | null = null;
+    if (acuerdo.requiereFirma === true) {
+      if (input.acepto !== true) return { success: false, message: 'Marca que leíste y aceptas las condiciones del acuerdo.' };
+      const v = validarTrazos(input.firmaTrazos);
+      if (!v.ok) return { success: false, message: v.error };
+      firmaPropietario = {
+        imagen: await pngFirma(v.firma),
+        usuario: String(acuerdo.usuario || input.usuario),
+        fecha: new Date().toISOString(),
+        acepto: true,
+        ip: String(input.ip || '').slice(0, 60),
+        dispositivo: String(input.dispositivo || '').slice(0, 200),
+      };
     }
     const abono = Number(acuerdo.abonoInicialMonto) || 0;
     let pagoId: string | undefined;
@@ -2602,6 +2627,7 @@ export class PaymentsService {
       estado: 'activo',
       abonoInicialEstado: abono > 0 ? 'en_revision' : 'aceptado',
       fechaAceptacion: new Date().toISOString(),
+      ...(firmaPropietario ? { firmaPropietario } : {}),
       _fbWrite: true,
     });
     const cob = await this.cubrirMesesAcuerdo(input.acuerdoId);
