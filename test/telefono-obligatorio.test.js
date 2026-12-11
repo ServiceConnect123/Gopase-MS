@@ -25,3 +25,14 @@ test('celular colombiano con o sin indicativo y con espacios', () => {
 test('demasiados dígitos', () => {
   assert.match(T.errorWhatsapp('1234567890123456'), /demasiados/);
 });
+
+test('fecha de ingreso: obligatoria solo para propietario y con formato válido', () => {
+  const { errorFechaIngreso } = T;
+  assert.match(errorFechaIngreso('propietario', ''), /obligatoria/);
+  assert.match(errorFechaIngreso('Propietario', undefined), /obligatoria/);
+  assert.match(errorFechaIngreso('propietario', '11/12/2026'), /no es válida/);
+  assert.equal(errorFechaIngreso('propietario', '2026-09-01'), null);
+  assert.equal(errorFechaIngreso('propietario', '2026-09-01T00:00:00.000Z'), null);
+  assert.equal(errorFechaIngreso('inquilino', ''), null);
+  assert.equal(errorFechaIngreso('vigilante', ''), null);
+});
