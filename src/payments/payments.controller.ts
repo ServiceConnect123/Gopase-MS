@@ -241,12 +241,14 @@ export class PaymentsController {
   @ApiQuery({ name: 'conjunto', required: false })
   @ApiQuery({ name: 'year', required: false, type: Number })
   @ApiQuery({ name: 'superAdmin', required: false, type: Boolean })
+  @ApiQuery({ name: 'estado', required: false, description: "'por_confirmar': solo pendientes y en proceso (lo que usa el Inicio)" })
   @Get('list')
   async list(
     @Req() req: any,
     @Query('conjunto') conjunto?: string,
     @Query('year') year?: string,
     @Query('superAdmin') superAdmin?: string,
+    @Query('estado') estado?: string,
   ) {
     const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, { sinResidentes: true });
     const data = await this.payments.getPaymentsList(
@@ -254,6 +256,13 @@ export class PaymentsController {
       year ? parseInt(year, 10) : new Date().getFullYear(),
       alcance.isSuperAdmin,
     );
+    // El Inicio solo cuenta los pagos por confirmar: no hace falta mandar todos.
+    if (String(estado || '') === 'por_confirmar') {
+      const porConfirmar = (Array.isArray(data) ? data : []).filter((x: any) =>
+        ['pendiente', 'procesando'].includes(String(x?.estado ?? x?.dato_6 ?? '').trim().toLowerCase()),
+      );
+      return { success: true, data: porConfirmar };
+    }
     return { success: true, data };
   }
 
