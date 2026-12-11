@@ -9,5 +9,6 @@ import { AvisosController } from './avisos.controller';
   imports: [FirebaseModule, DriveModule, NoticiasModule],
   controllers: [AvisosController],
   providers: [AvisosService],
+  exports: [AvisosService],
 })
 export class AvisosModule {}

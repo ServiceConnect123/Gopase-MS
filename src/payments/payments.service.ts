@@ -751,6 +751,44 @@ export class PaymentsService {
     return out;
   }
 
+  /**
+   * Datos de cuenta para el paz y salvo de una unidad: estado con la regla única,
+   * códigos mes a mes (para «pagado hasta»), pagos por confirmar, acuerdos y
+   * cuotas de cobros extra obligatorios. null si el usuario no existe.
+   */
+  async datosPazYSalvo(usuario: string, hoy: Date = new Date()) {
+    const [pagosAll, usuarios] = await Promise.all([
+      this.readCollection<Pago>('pagos'),
+      this.readCollection<Usuario>('usuarios'),
+    ]);
+    const u: any = usuarios.find((x) => normUsuario(x.usuario) === normUsuario(usuario));
+    if (!u) return null;
+    let dias = 10;
+    try {
+      if (u.conjunto) dias = await this.properties.getDiasGraciaPropietario(u.conjunto, 10);
+    } catch {
+      dias = 10;
+    }
+    const acuerdos = (await this.acuerdosPorUsuario()).get(normUsuario(u.usuario)) || [];
+    const cuenta = this.estadoCuentaDe(u, pagosAll, hoy, this.graciaVigente(hoy, dias), acuerdos);
+    const anio = hoy.getFullYear();
+    const codigosPorAnio: Record<number, string> = {};
+    for (const a of [anio - 2, anio - 1, anio, anio + 1, anio + 2]) {
+      codigosPorAnio[a] = this.monthCodes(this.filterPagosByYear(pagosAll, a), u, a, pagosAll).months;
+    }
+    const pagosPorConfirmar = this.pagosDeUsuario(pagosAll, u.usuario)
+      .filter((p) => ['pendiente', 'procesando'].includes(String(p.estado || '').trim().toLowerCase())).length;
+    let cuotasExtra: Array<{ fondo: string; estado: string }> = [];
+    try {
+      const extra: any = await this.getCobrosExtra(u.usuario, { incluirOcultos: true });
+      cuotasExtra = (extra?.obligatorios || []).flatMap((o: any) =>
+        (o.cuotas || []).map((c: any) => ({ fondo: String(o.fondo || ''), estado: String(c.estado || '') })));
+    } catch {
+      cuotasExtra = [];
+    }
+    return { usuario: u, cuenta, codigosPorAnio, actualIdx: anio * 12 + hoy.getMonth(), pagosPorConfirmar, acuerdos, cuotasExtra };
+  }
+
   /** Acuerdos guardados, agrupados por usuario (normalizado). */
   private async acuerdosPorUsuario(): Promise<Map<string, any[]>> {
     const mapa = new Map<string, any[]>();

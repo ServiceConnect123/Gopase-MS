@@ -87,6 +87,13 @@ export class AvisosService {
       logoAdmin: String(m.logoAdmin || ''),
       colorPrincipal: colorValido(m.colorPrincipal) || '',
       colorAcento: colorValido(m.colorAcento) || '',
+      nit: String(m.nit || ''),
+      direccion: String(m.direccion || ''),
+      contacto: String(m.contacto || ''),
+      firmanteNombre: String(m.firmanteNombre || ''),
+      firmanteCargo: String(m.firmanteCargo || ''),
+      firmanteDocumento: String(m.firmanteDocumento || ''),
+      vigenciaPazYSalvo: Number(m.vigenciaPazYSalvo) || 30,
     };
   }
 
@@ -109,6 +116,16 @@ export class AvisosService {
     }
     if (dto?.mostrarAdmin !== undefined) patch.mostrarAdmin = dto.mostrarAdmin === true;
     if (dto?.adminNombre !== undefined) patch.adminNombre = String(dto.adminNombre || '').trim().slice(0, 60);
+    // Datos para documentos (paz y salvo).
+    const textos: Array<[string, number]> = [['nit', 30], ['direccion', 120], ['contacto', 120], ['firmanteNombre', 80], ['firmanteCargo', 60], ['firmanteDocumento', 20]];
+    for (const [campo, max] of textos) {
+      if (dto?.[campo] !== undefined) patch[campo] = String(dto[campo] || '').replace(/\s+/g, ' ').trim().slice(0, max);
+    }
+    if (dto?.vigenciaPazYSalvo !== undefined) {
+      const dias = Math.round(Number(dto.vigenciaPazYSalvo));
+      if (!Number.isFinite(dias) || dias < 1 || dias > 90) return { success: false, message: 'La vigencia del paz y salvo debe estar entre 1 y 90 días.' };
+      patch.vigenciaPazYSalvo = dias;
+    }
     for (const campo of ['colorPrincipal', 'colorAcento'] as const) {
       if (dto?.[campo] === undefined) continue;
       const v = String(dto[campo] || '');

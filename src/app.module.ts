@@ -25,6 +25,7 @@ import { SoporteModule } from './soporte/soporte.module';
 import { CommunityReportsModule } from './community-reports/community-reports.module';
 import { NoticiasModule } from './noticias/noticias.module';
 import { AvisosModule } from './avisos/avisos.module';
+import { PazYSalvoModule } from './paz-y-salvo/paz-y-salvo.module';
 import { AnunciosModule } from './anuncios/anuncios.module';
 import { AgenteModule } from './agente/agente.module';
 import { PagosWspModule } from './pagos-whatsapp/pagos-wsp.module';
@@ -126,6 +127,7 @@ import { auditEnv } from './common/app-env';
     CommunityReportsModule,
     NoticiasModule,
     AvisosModule,
+    PazYSalvoModule,
     AnunciosModule,
     PagosWspModule,
     AgenteModule,

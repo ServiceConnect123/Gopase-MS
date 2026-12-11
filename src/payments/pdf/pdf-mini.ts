@@ -36,6 +36,14 @@ export function aWinAnsi(texto: string): number[] {
   return out;
 }
 
+/** Imagen ya decodificada: píxeles RGB (3 bytes) y, si tiene, alfa (1 byte). */
+export interface ImagenPdf {
+  ancho: number;
+  alto: number;
+  rgb: Buffer;
+  alfa?: Buffer | null;
+}
+
 export class PdfDoc {
   readonly ancho: number;
   readonly alto: number;
@@ -43,6 +51,7 @@ export class PdfDoc {
   private actual: string[] = [];
   private fuentes: FuentePdf[];
   private titulo: string;
+  private imagenes: ImagenPdf[] = [];
 
   constructor(opts: { ancho: number; alto: number; fuentes: FuentePdf[]; titulo?: string }) {
     this.ancho = opts.ancho;
@@ -181,6 +190,13 @@ export class PdfDoc {
     this.actual.push(`BT /F${this.idx(f)} ${n(size)} Tf ${n(x0)} ${n(y)} Td <${hexStr}> Tj ET`);
   }
 
+  /** Dibuja una imagen en el rectángulo (x, y, w, h). La misma imagen se incrusta una sola vez. */
+  imagen(img: ImagenPdf, x: number, y: number, w: number, h: number) {
+    let i = this.imagenes.indexOf(img);
+    if (i < 0) { this.imagenes.push(img); i = this.imagenes.length - 1; }
+    this.actual.push(`q ${n(w)} 0 0 ${n(h)} ${n(x)} ${n(y)} cm /Im${i} Do Q`);
+  }
+
   /** Arma el archivo PDF. */
   toBuffer(): Buffer {
     const objs: Buffer[] = [];
@@ -205,7 +221,13 @@ export class PdfDoc {
         `/Widths [${f.widths.join(' ')}] /Encoding /WinAnsiEncoding /FontDescriptor ${desc} 0 R >>`,
       );
     });
-    const recursos = `<< /Font << ${fontRefs.map((r, i) => `/F${i} ${r} 0 R`).join(' ')} >> >>`;
+    const imgRefs = this.imagenes.map((img) => {
+      const base = `/Type /XObject /Subtype /Image /Width ${img.ancho} /Height ${img.alto} /BitsPerComponent 8`;
+      const smask = img.alfa ? add(stream(`${base} /ColorSpace /DeviceGray`, img.alfa)) : 0;
+      return add(stream(`${base} /ColorSpace /DeviceRGB${smask ? ` /SMask ${smask} 0 R` : ''}`, img.rgb));
+    });
+    const xobjs = imgRefs.length ? ` /XObject << ${imgRefs.map((r, i) => `/Im${i} ${r} 0 R`).join(' ')} >>` : '';
+    const recursos = `<< /Font << ${fontRefs.map((r, i) => `/F${i} ${r} 0 R`).join(' ')} >>${xobjs} >>`;
     const kids: number[] = [];
     for (const ops of this.paginas) {
       const contenido = add(stream('', Buffer.from(ops.join('\n'), 'latin1')));
