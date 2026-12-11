@@ -341,9 +341,11 @@ test('Inicio del vigilante incluye inquilinos vigentes con datos del propietario
     readCollection: async (c) => (c === 'usuarios' ? users : []),
     getAlDiaReport: async () => ({ propietarios: [{ usuario: 'carlos', alDia: true }], totalAlDia: 1, totalMora: 0 }),
   };
-  const svc = new HomeService({}, payments);
+  let verEstado = true;
+  const svc = new HomeService({}, payments, { porteriaVeEstado: async () => verEstado });
   svc.readReportesConTope = async () => [];
   const r = await svc.getDashboard({ role: 'vigilante', complex: 'Villa', username: 'vigi', year: Number(hoy.slice(0, 4)) });
+  assert.ok(r.usuarios.every((u) => !('paymentAmount' in u)), 'portería nunca recibe montos');
   const ana = r.usuarios.find((u) => u.username === 'ana');
   assert.ok(ana, 'el inquilino vigente aparece');
   assert.strictEqual(ana.tipo, 'inquilino');
@@ -354,6 +356,12 @@ test('Inicio del vigilante incluye inquilinos vigentes con datos del propietario
   assert.strictEqual(ana.placa1, 'KLM482');
   assert.ok(!r.usuarios.some((u) => u.username === 'luis'), 'con acceso retirado no aparece');
   assert.strictEqual(r.counts.total, 1, 'los conteos siguen siendo de propietarios');
+  // Con el permiso apagado: directorio sin estado.
+  verEstado = false;
+  const sin = await svc.getDashboard({ role: 'vigilante', complex: 'Villa', username: 'vigi', year: Number(hoy.slice(0, 4)) });
+  assert.strictEqual(sin.verEstado, false);
+  assert.ok(sin.usuarios.length && sin.usuarios.every((u) => u.paymentStatus === undefined));
+  assert.strictEqual(sin.counts.alDia + sin.counts.pendientes, 0);
   // El admin no recibe inquilinos en esta lista.
   const a = await svc.getDashboard({ role: 'admin', complex: 'Villa', username: 'x', year: Number(hoy.slice(0, 4)) });
   assert.ok(!a.usuarios.some((u) => u.tipo === 'inquilino'));

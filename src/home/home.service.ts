@@ -1,7 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { conPropietario, esInquilino, estadoInquilino, pagaCuota } from '../tenants/tenant-rules';
 import { SheetsService } from '../sheets/sheets.service';
 import { PaymentsService } from '../payments/payments.service';
+import { PropertiesService } from '../properties/properties.service';
 
 /**
  * Lógica del dashboard de la pantalla Home, movida del frontend al backend.
@@ -65,6 +66,7 @@ export class HomeService {
   constructor(
     private readonly sheets: SheetsService,
     private readonly payments: PaymentsService,
+    @Optional() private readonly properties?: PropertiesService,
   ) {}
 
   /** Parsea la fecha de ingreso (varios formatos) -> { year, monthIndex } o null. */
@@ -420,6 +422,17 @@ export class HomeService {
       alDia: reporte.totalAlDia,
       pendientes: reporte.totalMora,
     };
+
+    // Portería nunca ve montos; si está al día, solo si el admin lo habilitó.
+    if (role === 'vigilante') {
+      const verEstado = this.properties ? await this.properties.porteriaVeEstado(complex || '') : false;
+      const usuarios = usersWithStatus.map(({ paymentAmount, ...u }: any) => (verEstado ? u : { ...u, paymentStatus: undefined }));
+      if (!verEstado) usuarios.sort((a: any, b: any) => String(a.unidad || a.username).localeCompare(String(b.unidad || b.username), 'es', { numeric: true }));
+      return {
+        role, vigilanteEnTurno, usuarios, ownerMonths: [], verEstado,
+        counts: verEstado ? counts : { total: counts.total, alDia: 0, pendientes: 0 },
+      } as any;
+    }
 
     return { role, vigilanteEnTurno, usuarios: usersWithStatus, ownerMonths: [], counts };
   }
