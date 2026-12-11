@@ -457,11 +457,16 @@ export class PaymentsService {
     let paidTotal = 0;
     let months = '';
     for (let idx = 0; idx < 12; idx++) {
+      const name = MONTHS[idx].toLowerCase();
       if (ingresoYear > 0 && (year < ingresoYear || (year === ingresoYear && idx < ingresoMonthIndex))) {
-        months += 'n';
+        // Antes del inicio de cobro no se exige, pero un pago por confirmar de
+        // ese mes se muestra para que la administración lo vea y lo resuelva.
+        const pendienteAqui = delUsuario.some(
+          (p, i) => conceptos[i].includes(name) && (p.estado === 'Pendiente' || p.estado === 'Parcial'),
+        );
+        if (pendienteAqui) { months += 'c'; pendingCount++; } else months += 'n';
         continue;
       }
-      const name = MONTHS[idx].toLowerCase();
       let confirmed = false;
       let pending = false;
       let any = false;
@@ -501,15 +506,25 @@ export class PaymentsService {
     }
 
     const alertas = await this.alertasComprobantes();
-    // "Al día" HOY con la MISMA regla del reporte y de Home (M-2 y M-1 pagados +
-    // gracia del mes actual). No depende del año elegido en la pantalla: el año
-    // solo cambia la grilla de meses y los conteos.
+    // Estado de cuenta HOY con la regla única (estado-cuenta.rules.ts). No depende
+    // del año elegido en la pantalla: el año solo cambia la grilla de meses.
     const alDiaHoy = await this.estadoAlDiaHoy(pagosAll, users, isSuperAdmin ? '' : conjunto);
+    // Pagos por confirmar de cada usuario, de cualquier año y concepto: la misma
+    // cuenta que el Inicio. Antes salían de la tira de meses y se perdían los de
+    // meses antes del inicio de cobro y los pagos de beneficio (sin mes).
+    const porConfirmar = new Map<string, number>();
+    for (const p of pagosAll) {
+      const e = String(p.estado || '').trim().toLowerCase();
+      if (e !== 'pendiente' && e !== 'procesando') continue;
+      const k = normUsuario(p.usuario);
+      porConfirmar.set(k, (porConfirmar.get(k) || 0) + 1);
+    }
     const list: AdminListItem[] = users.map((u) => {
       const { paidCount, totalApplicable } = this.overallStatus(pagos, u, year, pagosAll);
       const est = alDiaHoy.get(u.usuario);
       const isAlDia = est?.alDia ?? false;
-      const { months, pendingCount, paidTotal } = this.monthCodes(pagos, u, year, pagosAll);
+      const { months, paidTotal } = this.monthCodes(pagos, u, year, pagosAll);
+      const pendingCount = porConfirmar.get(normUsuario(u.usuario)) || 0;
       return {
         estado: est?.estado ?? 'en_mora',
         mesesMora: est?.mesesMora.length ?? 0,

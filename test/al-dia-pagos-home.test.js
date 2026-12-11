@@ -99,6 +99,19 @@ test('regla única: pago por confirmar del mes vencido queda en revisión', asyn
   assert.strictEqual(u.isAlDia, true);
 });
 
+test('por confirmar: cuenta todos los pagos pendientes, también antes del inicio de cobro y sin mes', async () => {
+  // Empieza a cobrarse hace 2 meses, pero subió un pago de hace 5 meses y uno de beneficio (sin mes).
+  const usuarios = [{ ...prop('pend_viejo'), fechaIngreso: (() => { const d = new Date(); d.setMonth(d.getMonth() - 2, 1); return d.toISOString().slice(0, 10); })() }];
+  const pagos = [
+    pago('pend_viejo', 2), pago('pend_viejo', 1),
+    pago('pend_viejo', 5, 'Pendiente'),
+    { usuario: 'pend_viejo', concepto: `Administración Beneficio: 600000 ${new Date().getFullYear()}`, valor: 600000, estado: 'Pendiente', fecha: '', referencia: '' },
+  ];
+  const svc = new PaymentsService(fakeFirebase(usuarios, pagos), { getDiasGraciaPropietario: async () => 180 }, {}, {});
+  const [u] = await svc.getAdminList(CONJ, new Date().getFullYear(), false);
+  assert.strictEqual(u.pendingCount, 2);
+});
+
 test('el estado al día no cambia con el año elegido en Pagos', async () => {
   const svc = escenario(180);
   const anio = new Date().getFullYear();
