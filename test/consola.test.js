@@ -257,3 +257,11 @@ test('modo administrador: solo el superadmin con id válido activa X-Modo-Admin'
   assert.strictEqual(modoAdminDe(req('superAdmin', 'a/b')), null);
   assert.strictEqual(modoAdminDe({ headers: { 'x-modo-admin': 'x' } }), null);
 });
+
+test('alertasConjunto: sin método de pago ni pasarela se avisa', () => {
+  const alDia = R.estadoPlan({ pagadoHasta: '2099-12-31' }, 'Premium', new Date('2026-12-11T12:00:00Z'));
+  assert.ok(R.alertasConjunto({ plan: alDia, whatsapp: 'conectado', tieneAdmin: true, tieneMedioPago: false }).includes('Sin método de pago ni pasarela'));
+  assert.ok(!R.alertasConjunto({ plan: alDia, whatsapp: 'conectado', tieneAdmin: true, tieneMedioPago: true }).includes('Sin método de pago ni pasarela'));
+  // Sin el dato (llamadas antiguas) no se inventa la alerta.
+  assert.ok(!R.alertasConjunto({ plan: alDia, whatsapp: 'conectado', tieneAdmin: true }).includes('Sin método de pago ni pasarela'));
+});

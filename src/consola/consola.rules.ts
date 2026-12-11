@@ -132,6 +132,8 @@ export function alertasConjunto(op: {
   plan: PlanConjunto;
   whatsapp: EstadoWspConjunto;
   tieneAdmin: boolean;
+  /** false: sin método de recaudo activo ni pasarela; el propietario no tiene cómo pagar. */
+  tieneMedioPago?: boolean;
 }): string[] {
   const a: string[] = [];
   const p = op.plan;
@@ -150,6 +152,7 @@ export function alertasConjunto(op: {
   if (op.whatsapp === 'sin_vincular') a.push('WhatsApp sin vincular');
   if (op.whatsapp === 'desconectado') a.push('WhatsApp desconectado');
   if (!op.tieneAdmin) a.push('Sin administrador registrado');
+  if (op.tieneMedioPago === false) a.push('Sin método de pago ni pasarela');
   return a;
 }
 

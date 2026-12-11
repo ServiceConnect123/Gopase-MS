@@ -1,5 +1,7 @@
 import { BadRequestException, Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
+import { listaMetodos } from '../cuota/cuota.rules';
+import { estadoPublico, safeKey as safeKeyPasarela } from '../pasarelas/pasarelas.rules';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { fechaBucket } from '../whatsapp/sent-message.store';
 import { diaColombia } from '../whatsapp/envio-limites.rules';
@@ -190,7 +192,7 @@ export class ConsolaService {
   async resumen() {
     this.exigirFirebase();
     const ahora = Date.now();
-    const [conjuntos, usuarios, planes, ajustes, global, entregas, casos, logins, errores] = await Promise.all([
+    const [conjuntos, usuarios, planes, ajustes, global, entregas, casos, logins, errores, pasarelas] = await Promise.all([
       this.firebase.liveValues<any>('mirror/conjuntos').catch(() => [] as any[]),
       this.firebase.liveValues<any>('mirror/usuarios').catch(() => [] as any[]),
       this.firebase.liveValues<any>('mirror/planes').catch(() => [] as any[]),
@@ -200,6 +202,7 @@ export class ConsolaService {
       this.casos('abiertos').catch(() => []),
       this.ultimosIngresos(),
       this.erroresRecientes(),
+      this.firebase.db().ref('pasarelasConjunto').get().then((x) => (x.exists() ? x.val() : {})).catch(() => ({} as Record<string, any>)),
     ]);
     const planPorId = new Map<string, string>();
     for (const p of planes) if (p?.id) planPorId.set(String(p.id), String(p.nombre || '').trim());
@@ -222,6 +225,10 @@ export class ConsolaService {
             .filter((x): x is number => typeof x === 'number' && x > 0)
             .sort((a, b) => b - a)[0];
           const tieneAdmin = !!(contacto.nombre || contacto.telefono || admins.length);
+          // Regla: el conjunto debe tener un método de recaudo activo o una pasarela.
+          const regPasarela = (pasarelas as Record<string, any>)?.[safeKeyPasarela(String(c.id || '').trim() || nombre)];
+          const tieneMedioPago =
+            listaMetodos(c).some((m) => m && m.activo !== false) || estadoPublico(regPasarela).activa;
           return {
             id: String(c.id || nombre),
             nombre,
@@ -238,7 +245,8 @@ export class ConsolaService {
               telefono: contacto.telefono || null,
               ultimoIngreso: ultimo ? new Date(ultimo).toISOString() : null,
             },
-            alertas: alertasConjunto({ plan, whatsapp: wsp, tieneAdmin }),
+            sinMedioPago: !tieneMedioPago,
+            alertas: alertasConjunto({ plan, whatsapp: wsp, tieneAdmin, tieneMedioPago }),
           };
         }),
     );
