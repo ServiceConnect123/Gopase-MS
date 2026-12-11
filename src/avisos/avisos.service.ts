@@ -1,3 +1,4 @@
+import { validarTrazos, pngFirma } from './firma';
 import { Injectable, Logger } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
 import { DriveService } from '../drive/drive.service';
@@ -94,6 +95,11 @@ export class AvisosService {
       firmanteCargo: String(m.firmanteCargo || ''),
       firmanteDocumento: String(m.firmanteDocumento || ''),
       vigenciaPazYSalvo: Number(m.vigenciaPazYSalvo) || 30,
+      firma: String(m.firma || ''),
+      firmaNombre: String(m.firmaNombre || ''),
+      firmaPor: String(m.firmaPor || ''),
+      firmaEn: String(m.firmaEn || ''),
+      sello: String(m.sello || ''),
     };
   }
 
@@ -101,12 +107,18 @@ export class AvisosService {
    * Guarda la marca. Logos: data URL o base64 nuevo -> se normaliza a PNG 320 px;
    * '' -> se quita; undefined -> se deja como estaba.
    */
-  async guardarMarca(conjuntoRaw: string, dto: any): Promise<{ success: boolean; message?: string; data?: MarcaConjunto }> {
+  async guardarMarca(
+    conjuntoRaw: string,
+    dto: any,
+    autor: { usuario: string; nombre: string } = { usuario: '', nombre: '' },
+  ): Promise<{ success: boolean; message?: string; data?: MarcaConjunto }> {
     const c = await this.conjunto(conjuntoRaw);
     if (!c) return { success: false, message: 'El conjunto no existe.' };
+    const ref = this.firebase.db().ref(`${MIRROR_MARCAS}/${this.safeKey(c.key)}`);
+    const actual = ((await ref.get()).val() || {}) as Record<string, any>;
     const patch: Record<string, any> = { actualizadoEn: new Date().toISOString() };
     try {
-      for (const campo of ['logoConjunto', 'logoAdmin'] as const) {
+      for (const campo of ['logoConjunto', 'logoAdmin', 'sello'] as const) {
         if (dto?.[campo] === undefined) continue;
         const v = String(dto[campo] || '');
         patch[campo] = v ? await normalizarLogo(v) : '';
@@ -132,7 +144,23 @@ export class AvisosService {
       if (v && !colorValido(v)) return { success: false, message: 'El color debe ser un código como #0F766E.' };
       patch[campo] = colorValido(v) || '';
     }
-    await this.firebase.db().ref(`${MIRROR_MARCAS}/${this.safeKey(c.key)}`).update(patch);
+    // Firma dibujada en la app: llega como trazos y se dibuja aquí.
+    const firmante = patch.firmanteNombre !== undefined ? patch.firmanteNombre : String(actual.firmanteNombre || '');
+    if (dto?.firmaTrazos !== undefined) {
+      const v = validarTrazos(dto.firmaTrazos);
+      if (!v.ok) return { success: false, message: v.error };
+      if (!firmante) return { success: false, message: 'Escribe el nombre de quien firma antes de firmar.' };
+      patch.firma = await pngFirma(v.firma);
+      patch.firmaNombre = firmante;
+      patch.firmaPor = autor.usuario;
+      patch.firmaEn = new Date().toISOString();
+    } else if (dto?.firma === '') {
+      Object.assign(patch, { firma: '', firmaNombre: '', firmaPor: '', firmaEn: '' });
+    } else if (actual.firma && patch.firmanteNombre !== undefined && patch.firmanteNombre !== String(actual.firmaNombre || '')) {
+      // Cambió quien firma: la firma anterior ya no vale, la nueva persona firma de nuevo.
+      Object.assign(patch, { firma: '', firmaNombre: '', firmaPor: '', firmaEn: '' });
+    }
+    await ref.update(patch);
     return { success: true, message: 'Marca guardada.', data: (await this.marca(c.key)) || undefined };
   }
 

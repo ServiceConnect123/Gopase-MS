@@ -101,6 +101,13 @@ export interface MarcaConjunto {
   firmanteDocumento?: string;
   /** Días de vigencia del paz y salvo (1–90). */
   vigenciaPazYSalvo?: number;
+  /** Firma dibujada en la app (PNG data URL) y quién/cuándo la hizo. */
+  firma?: string;
+  firmaNombre?: string;
+  firmaPor?: string;
+  firmaEn?: string;
+  /** Sello del conjunto (PNG data URL). */
+  sello?: string;
 }
 
 export interface AvisoDatos {

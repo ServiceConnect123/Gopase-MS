@@ -106,9 +106,9 @@ export const codigoValido = (c: unknown): string | null => {
 
 export const numeroCertificado = (anio: number, consecutivo: number) => `PS-${anio}-${String(consecutivo).padStart(4, '0')}`;
 
-/** Fecha local YYYY-MM-DD. */
+/** Fecha en Colombia, YYYY-MM-DD (el servidor corre en UTC: de noche ya sería mañana). */
 export const fechaISO = (d: Date) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
 
 /** Vigencia en días (1–90, por defecto 30). */
 export function vigenciaDias(v: unknown): number {
@@ -117,8 +117,8 @@ export function vigenciaDias(v: unknown): number {
 }
 
 export function venceEl(expedido: Date, dias: number): string {
-  const d = new Date(expedido.getFullYear(), expedido.getMonth(), expedido.getDate() + vigenciaDias(dias));
-  return fechaISO(d);
+  const [y, m, d] = fechaISO(expedido).split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + vigenciaDias(dias))).toISOString().slice(0, 10);
 }
 
 export type EstadoCertificado = 'vigente' | 'vencido' | 'anulado';
