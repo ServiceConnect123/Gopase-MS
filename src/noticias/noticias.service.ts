@@ -11,7 +11,7 @@ import { FirebaseService } from '../firebase/firebase.service';
  * Campos:
  *   id, conjunto, autor, autorNombre, titulo, subtitulo, descripcion,
  *   atributos (string[] etiquetas), imagenes (string[] URLs de Drive),
- *   enviadaWsp (bool), fechaEnvioWsp, creadoEn, actualizadoEn
+ *   enviadaWsp (bool), fechaEnvioWsp, fijada (bool), creadoEn, actualizadoEn
  */
 const MIRROR_NOTICIAS = 'mirror/noticias';
 
@@ -54,6 +54,8 @@ export class NoticiasService {
       imagenes: this.normList(dto.imagenes),
       enviadaWsp: dto.enviadaWsp === true,
       fechaEnvioWsp: String(dto.fechaEnvioWsp ?? ''),
+      // Fijada arriba por la administración (sale como destacada).
+      fijada: dto.fijada === true,
       creadoEn: String(dto.creadoEn ?? ahora),
       actualizadoEn: ahora,
       _fbWrite: true,
@@ -77,6 +79,7 @@ export class NoticiasService {
         atributos: this.normList(rest.atributos),
         imagenes: this.normList(rest.imagenes),
         enviadaWsp: rest.enviadaWsp === true,
+        fijada: rest.fijada === true,
       };
     });
   }
