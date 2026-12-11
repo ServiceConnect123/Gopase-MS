@@ -64,7 +64,8 @@ export class RecuperarService {
     if (!cupo.ok) return { success: false, message: 'Ya pediste varios códigos. Espera una hora e inténtalo de nuevo, o pídele a la administración que te reenvíe tus accesos.' };
     const codigo = generarCodigo();
     const conjunto = String(cuenta.perfil?.conjunto || '');
-    const ok = await this.whatsapp.sendMessage(tel, textoCodigo(cuenta.perfil?.nombre, codigo), conjunto).catch(() => false);
+    // Mensaje de acceso: sale por el número global de GoPase (si está caído, por el del conjunto).
+    const ok = await this.whatsapp.sendMessage(tel, textoCodigo(cuenta.perfil?.nombre, codigo), conjunto, 'gopase').catch(() => false);
     if (!ok) {
       this.logger.warn(`[recuperar] no salió el WhatsApp de ${cuenta.usuario}`);
       return { success: false, message: 'No pudimos enviar el código por WhatsApp ahora. Pídele a la administración que te reenvíe tus accesos.' };

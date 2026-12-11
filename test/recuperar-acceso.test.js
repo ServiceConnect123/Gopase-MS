@@ -41,7 +41,7 @@ function montar(usuarios, { disabled = false } = {}) {
     auth: () => ({ getUser: async (u) => { if (!usuarios[u]) throw new Error('no user record'); return { uid: u, disabled }; } }),
   };
   const enviados = [];
-  const wsp = { sendMessage: async (tel, texto, conjunto) => { enviados.push({ tel, texto, conjunto }); return true; } };
+  const wsp = { sendMessage: async (tel, texto, conjunto, canal) => { enviados.push({ tel, texto, conjunto, canal }); return true; } };
   const claves = [];
   const login = { setPassword: async (u, p) => { claves.push({ u, p }); return { success: true }; } };
   const svc = new RecuperarService(fb, wsp, login, { get: (k, d) => d });
@@ -56,6 +56,7 @@ test('pide y confirma por usuario; la contraseña cambia y el código no se reut
   assert.strictEqual(r.success, true);
   assert.strictEqual(enviados.length, 1);
   assert.strictEqual(enviados[0].conjunto, 'Los Pinos');
+  assert.strictEqual(enviados[0].canal, 'gopase', 'sale por el número global de GoPase');
   const codigo = enviados[0].texto.match(/\*(\d{6})\*/)[1];
   assert.ok(!JSON.stringify(data.mirror.recuperaciones).includes(codigo), 'no se guarda el código en claro');
   const mal = await svc.confirmar('ana', '000000' === codigo ? '111111' : '000000', 'Nueva#Clave1');
