@@ -114,8 +114,11 @@ export class HomeController {
       }
     }
     void superAdmin; // compat: el parámetro se sigue aceptando pero ya no abre la vista global
+    // El rol sale de la sesión, no del parámetro: con ?role=admin la portería
+    // (o un inquilino) recibía los montos y el estado de cartera de todos (OBS-29).
+    const rolSesion = esSuperAdmin(req) ? 'superAdmin' : String(req?.user?.rol || '').trim().toLowerCase();
     return this.home.getDashboard({
-      role: role || '',
+      role: (req?.user && rolSesion) || role || '',
       complex: conjunto,
       username: username || '',
       year: year ? parseInt(year, 10) : new Date().getFullYear(),

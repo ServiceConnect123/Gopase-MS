@@ -216,7 +216,7 @@ export class PaymentsController {
     @Query('year') year?: string,
     @Query('superAdmin') superAdmin?: string,
   ) {
-    const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, { sinResidentes: true });
+    const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, { soloPersonal: true });
     const data = await this.payments.getAdminList(
       alcance.conjunto,
       year ? parseInt(year, 10) : new Date().getFullYear(),
@@ -252,7 +252,7 @@ export class PaymentsController {
     @Query('estado') estado?: string,
     @Query('recientesDias') recientesDias?: string,
   ) {
-    const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, { sinResidentes: true });
+    const alcance = await alcanceDePagos(req, this.firebase, { conjunto, superAdmin }, { soloPersonal: true });
     const data = await this.payments.getPaymentsList(
       alcance.conjunto,
       year ? parseInt(year, 10) : new Date().getFullYear(),
