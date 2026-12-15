@@ -177,7 +177,10 @@ export interface FinanceSummary {
     totalBalance: number;
     /** Traslados netos de la caja general en el año (no es ingreso ni gasto). */
     totalTraslado: number;
+    /** Saldo de la caja general al CIERRE del año consultado. */
     saldoCaja: number;
+    /** Dinero que hay hoy en la caja general: todos los años, sin depender del consultado. */
+    saldoTotal: number;
   };
   /** Saldo acumulado de años anteriores (arrastre). */
   saldoInicial: number;
@@ -212,7 +215,10 @@ export interface FinanceSummary {
     /** Traslados netos del año (+ recibió / − entregó). */
     traslados: number;
     usoRestringido: boolean;
+    /** Saldo al cierre del año consultado. */
     saldoCaja: number;
+    /** Dinero que hay hoy en la caja (todos los años). */
+    saldoTotal: number;
   }>;
   /** Traslados entre cajas del año (más recientes primero). */
   traslados: Array<{
@@ -1282,6 +1288,15 @@ export class PaymentsService {
     const totalBalance = totalIncome - totalExpenses + totalAjuste;
     const saldoCaja = monthlyData.length ? monthlyData[monthlyData.length - 1].saldoCaja : saldoInicial;
 
+    // Saldo de hoy: TODO lo que entró y salió, sin mirar el año. saldoCaja cierra
+    // en el año consultado, así que un mes pagado por adelantado (ene 2027) no
+    // estaba en el saldo de 2026 pero sí en el de 2027 (OBS-36).
+    const sumaPagos = (arr: any[]) => arr.reduce((s, p) => s + (parseFloat(String(p.valor)) || 0), 0);
+    const sumaReportes = (arr: any[]) => arr.reduce((s, r) => s + montoReporte(r), 0);
+    const saldoTotal =
+      sumaPagos(pagosGeneral) + sumaReportes(extraGeneral) + sumaReportes(ajustesGeneral) -
+      sumaReportes(gastosGeneral) + traslados.reduce((s, r) => s + deltaGeneral(r), 0);
+
     // --- Recaudo por mes de INGRESO (según la fecha del pago, no el concepto) ---
     // Cuotas confirmadas cuya FECHA cae en el año seleccionado (independiente del
     // mes que paga el propietario) + ingresos extra por su fecha. Incluye TODO el
@@ -1311,7 +1326,8 @@ export class PaymentsService {
     });
 
     // --- Desglose por FONDO (tipo de recaudo) del año seleccionado ---
-    // Recaudado = cuotas confirmadas por fecha del año + ingresos extra, por su
+    // Recaudado = cuotas confirmadas DEL año (por concepto, igual que «Ingresos»:
+    // un mes de 2027 pagado en 2026 cuenta en 2027) + ingresos extra, por su
     // fondo. Gastado = gastos del año por su fondo. Se cruza con el catálogo de
     // fondos del conjunto (incluye meta y visibilidad). Aquí se consideran TODOS
     // los fondos (general y cajas propias) usando el nombre canónico del fondo.
@@ -1324,7 +1340,7 @@ export class PaymentsService {
     const extraYearAll = inYear(extra);
     const gastosYearAll = inYear(gastos);
 
-    for (const p of cuotasDelAnioPorFecha) {
+    for (const p of this.pagosDelAnio(pagosConfirmados, year)) {
       const f = nombreFondoPago(p);
       recaudadoPorFondo.set(f, (recaudadoPorFondo.get(f) || 0) + (parseFloat(String(p.valor)) || 0));
     }
@@ -1422,6 +1438,9 @@ export class PaymentsService {
         const gastosAnioCaja = inYearSumDe(gastosDe);
         const ajusteAnioCaja = inYearSumDe(ajustesDe);
         const saldoCajaPropia = saldoInicialCaja + ingresosAnio - gastosAnioCaja + ajusteAnioCaja + trasladosAnioCaja;
+        const saldoTotalCaja =
+          sumaPagos(pagosDe) + sumaReportes(extraDe) + sumaReportes(ajustesDe) - sumaReportes(gastosDe) +
+          traslados.reduce((s, r) => s + deltaCaja(r), 0);
 
         return {
           id: f.id || nombre,
@@ -1433,6 +1452,7 @@ export class PaymentsService {
           traslados: trasladosAnioCaja,
           usoRestringido: f.usoRestringido === true,
           saldoCaja: saldoCajaPropia,
+          saldoTotal: saldoTotalCaja,
         };
       })
       .sort((a, b) => a.nombre.localeCompare(b.nombre));
@@ -1539,7 +1559,7 @@ export class PaymentsService {
       recaudoPorMes,
       ingresosPorConcepto,
       movimientos,
-      totals: { totalIncome, totalExpenses, totalAjuste, totalBalance, totalTraslado, saldoCaja },
+      totals: { totalIncome, totalExpenses, totalAjuste, totalBalance, totalTraslado, saldoCaja, saldoTotal },
       saldoInicial,
       totalUsers,
       porFondo,
@@ -1609,13 +1629,14 @@ export class PaymentsService {
 
   /**
    * Saldo de hoy de cada caja del conjunto: { general, [fondo en minúscula] }.
-   * Usa el resumen del año en curso (que ya arrastra los años anteriores).
+   * Es el mismo saldo que muestra Finanzas: todos los años, incluidos los meses
+   * pagados por adelantado.
    */
   private async saldosDeCajas(conjunto: string): Promise<{ saldos: Record<string, number>; fondos: any[] }> {
     const anio = parseInt(hoyISO().slice(0, 4), 10);
     const resumen = await this.getFinanceSummary(conjunto, anio, false);
-    const saldos: Record<string, number> = { [CAJA_GENERAL]: resumen.totals.saldoCaja };
-    for (const c of resumen.cajas) saldos[String(c.nombre).trim().toLowerCase()] = c.saldoCaja;
+    const saldos: Record<string, number> = { [CAJA_GENERAL]: resumen.totals.saldoTotal };
+    for (const c of resumen.cajas) saldos[String(c.nombre).trim().toLowerCase()] = c.saldoTotal;
     let fondos: any[] = [];
     try {
       fondos = await this.funds.list(conjunto);
