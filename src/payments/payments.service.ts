@@ -7,6 +7,7 @@ import { acuerdoVigente, evaluarEstadoCuenta, EstadoCuenta, ResultadoEstadoCuent
 import { inicioPorPagos, mesesConfirmadosAdmin } from './inicio-cobro.rules';
 import { construirIndice, datosDeConjunto, type IndiceConjuntos } from './indice-conjunto.rules';
 import { pagosDelConjunto } from './pagos-conjunto.rules';
+import { recaudoAdministracionDelMes, RecaudoDelMes } from './recaudo-mes.rules';
 import { acuerdoAlDia } from '../notifications/recordatorios.rules';
 import { cuotasDeUnidad, fondoAbierto, fondoDePago as fondoDelPago, LineaExtra, resumenObligatorio, resumenObligatorioConjunto, resumenVoluntario, UnidadRef, validarLineaExtra } from './cobros-extra.rules';
 import { aplicaAUnidad } from '../funds/funds.rules';
@@ -182,6 +183,8 @@ export interface FinanceSummary {
   /** Saldo acumulado de años anteriores (arrastre). */
   saldoInicial: number;
   totalUsers: number;
+  /** Administración del mes EN CURSO por concepto (mismo criterio que Pagos). */
+  administracionMes: RecaudoDelMes;
   /** Desglose del año por tipo de recaudo (fondo). */
   porFondo: Array<{
     id: string;
@@ -1542,6 +1545,7 @@ export class PaymentsService {
       totals: { totalIncome, totalExpenses, totalAjuste, totalBalance, totalTraslado, saldoCaja },
       saldoInicial,
       totalUsers,
+      administracionMes: recaudoAdministracionDelMes(pagosConjunto, hoyISO().slice(0, 7)),
       porFondo,
       cajas,
       traslados: trasladosLista,
