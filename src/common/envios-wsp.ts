@@ -2,9 +2,10 @@
  * Envíos automáticos y masivos por WhatsApp (decisión del 17 dic 2026,
  * refactor de diseño de GoPase).
  *
- * Solo se envían, a mano y a una persona a la vez:
- *  - el comprobante (recibo) de un pago confirmado  → POST /notifications/send-receipt
- *  - las credenciales de acceso                     → POST /users/:usuario/send-credentials
+ * Solo se envía, a mano y a una persona a la vez, el comprobante (recibo) de
+ * un pago confirmado → POST /notifications/send-receipt. Las credenciales ya
+ * no se envían desde la administración (18 dic 2026): se usa «Generar acceso
+ * temporal». El propietario aún puede enviar el acceso a su inquilino.
  *
  * Todo lo demás queda apagado: recordatorios de mora (cron y masivos),
  * recordatorios de cobros extra, el aviso de pagos pendientes al admin, la
