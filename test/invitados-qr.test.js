@@ -174,3 +174,17 @@ test('otro día o anulado: no deja entrar', async () => {
   assert.ok((await svc.anularQr('h')).success);
   assert.strictEqual((await svc.registrarIngresoQr(await svc.porCodigo(hoy.codigo), 'v')).motivo, 'anulado');
 });
+
+test('enlace del invitado: marca del conjunto y dirección para «Cómo llegar» (HU-R4.3)', async () => {
+  const { fb } = escenario();
+  fb.data.mirror.conjuntos = { v: { id: 'v', nombre: 'Villa Mayra', direccion: 'Cra 10 # 20-30', ciudad: 'Neiva' } };
+  const avisos = { marca: async () => ({ logoConjunto: 'data:image/png;base64,AAA', colorPrincipal: '#2B6CB0', direccion: '' }) };
+  const svc = new GuestsService(fb, { get: (k, d) => (k === 'JWT_SECRET' ? 'secreto-test' : d) }, avisos);
+  await svc.create({ id: 'g9', nombre: 'Juan', fecha: dia(0), propietario: 'carlos' });
+  const { data } = await svc.compartir('g9');
+  const [, c, s] = /c=([A-Z0-9]+)&s=(.+)$/.exec(data.enlace);
+  const acc = await svc.acceso(c, s);
+  assert.strictEqual(acc.data.marca.logo, 'data:image/png;base64,AAA');
+  assert.strictEqual(acc.data.marca.color, '#2B6CB0');
+  assert.strictEqual(acc.data.marca.direccion, 'Cra 10 # 20-30, Neiva', 'sin dirección en la marca, usa la del conjunto');
+});
