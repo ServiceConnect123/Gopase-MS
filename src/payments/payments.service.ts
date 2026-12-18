@@ -870,6 +870,8 @@ export class PaymentsService {
       m1: string;
       actual: string;
       alDia: boolean;
+      /** Estado con la regla única (al_dia, en_revision, con_acuerdo, acuerdo_vencido, en_mora). */
+      estado: EstadoCuenta;
     }[];
     totalAlDia: number;
     totalMora: number;
@@ -900,6 +902,7 @@ export class PaymentsService {
         m1: e.m1,
         actual: e.actual,
         alDia: e.alDia,
+        estado: e.estado,
       };
     });
 
