@@ -58,18 +58,6 @@ const idxMes = (m: { mes: string | number; anio: number }): number => {
   return i < 0 ? -1 : Number(m.anio) * 12 + i;
 };
 
-/**
- * ¿Un mes sin pago ya está vencido? La MISMA regla para todas las pantallas
- * (Inicio del propietario, selector de meses, lista de Pagos, paz y salvo):
- * los meses pasados siempre; el mes en curso solo cuando terminó la gracia.
- * Los meses futuros nunca (se pueden adelantar).
- */
-export function mesSinPagoVencido(idx: number, actualIdx: number, graciaActiva: boolean): boolean {
-  if (idx < actualIdx) return true;
-  if (idx === actualIdx) return !graciaActiva;
-  return false;
-}
-
 export function evaluarEstadoCuenta(e: EntradaEstadoCuenta): ResultadoEstadoCuenta {
   const actual = e.hoy.getFullYear() * 12 + e.hoy.getMonth();
   const cubiertos = new Set((e.acuerdo?.mesesCubiertos || []).map(idxMes).filter((i) => i >= 0));
