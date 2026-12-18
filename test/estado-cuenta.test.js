@@ -80,3 +80,11 @@ test('acuerdoVigente: solo activos y aceptados; cuota vencida con días de graci
   assert.strictEqual(R.acuerdoVigente([{ ...base, estado: 'anulado', cuotas: [] }], hoy), null);
   assert.strictEqual(R.acuerdoVigente([{ ...base, estado: 'liquidado', cuotas: [] }], hoy), null);
 });
+
+test('mes sin pago vencido: pasados sí, el actual solo sin gracia, futuros no', () => {
+  const actual = idx(2026, 11);
+  assert.strictEqual(R.mesSinPagoVencido(idx(2026, 10), actual, true), true);
+  assert.strictEqual(R.mesSinPagoVencido(actual, actual, true), false);
+  assert.strictEqual(R.mesSinPagoVencido(actual, actual, false), true);
+  assert.strictEqual(R.mesSinPagoVencido(idx(2027, 0), actual, false), false);
+});
