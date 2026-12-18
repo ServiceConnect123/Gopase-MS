@@ -10,7 +10,9 @@ import {
   Query,
   Req,
   UseGuards,
+  GoneException,
 } from '@nestjs/common';
+import { enviosAutomaticosActivos, MENSAJE_ENVIOS_DESACTIVADOS } from '../common/envios-wsp';
 import { ConfigService } from '@nestjs/config';
 import { ApiOperation, ApiProperty, ApiPropertyOptional, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { NotificationsService } from './notifications.service';
@@ -215,6 +217,7 @@ export class NotificationsController {
   @UseGuards(WspAccessGuard)
   @WspRoles('superadmin')
   async run() {
+    if (!enviosAutomaticosActivos()) throw new GoneException(MENSAJE_ENVIOS_DESACTIVADOS);
     await this.notifications.checkAndNotify('manual');
     return { ok: true, message: 'Chequeo ejecutado' };
   }
@@ -274,6 +277,7 @@ export class NotificationsController {
   @Post('notify-debtors')
   @UseGuards(WspAccessGuard)
   async notifyDebtors(@Req() req: any, @Body() body: NotifyDebtorsDto) {
+    if (!enviosAutomaticosActivos()) throw new GoneException(MENSAJE_ENVIOS_DESACTIVADOS);
     await assertConjuntoPermitido(req, this.firebase, body?.conjunto);
     this.exigirWhatsappDelConjunto(body?.conjunto);
     // Encola (persistido) y responde de inmediato; el envío sigue en segundo plano.
@@ -345,6 +349,7 @@ export class NotificationsController {
     @Req() req: any,
     @Body() body: { conjunto?: string; usuarios?: string[]; plantillas?: { uno?: string; dos?: string; acuerdo?: string } },
   ) {
+    if (!enviosAutomaticosActivos()) throw new GoneException(MENSAJE_ENVIOS_DESACTIVADOS);
     const conjunto = String(body?.conjunto ?? '').trim();
     if (!conjunto) throw new BadRequestException('Indica el conjunto.');
     await assertConjuntoPermitido(req, this.firebase, conjunto);
@@ -430,6 +435,7 @@ export class NotificationsController {
   @Post('notify-news')
   @UseGuards(WspAccessGuard)
   async notifyNews(@Req() req: any, @Body() body: NotifyNewsDto) {
+    if (!enviosAutomaticosActivos()) throw new GoneException(MENSAJE_ENVIOS_DESACTIVADOS);
     await assertConjuntoPermitido(req, this.firebase, body?.conjunto);
     this.exigirWhatsappDelConjunto(body?.conjunto);
     return this.notifications.notifyNews(body, String(req.user?.sub || ''));

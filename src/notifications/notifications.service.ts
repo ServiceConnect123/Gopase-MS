@@ -1,4 +1,5 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { enviosAutomaticosActivos } from '../common/envios-wsp';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
@@ -119,6 +120,10 @@ export class NotificationsService implements OnModuleInit {
   async checkAndNotify(
     trigger: 'cron' | 'startup' | 'manual' | 'wake',
   ): Promise<void> {
+    if (!enviosAutomaticosActivos()) {
+      this.logger.debug(`[${trigger}] Envíos automáticos por WhatsApp desactivados; no se avisa de pagos pendientes.`);
+      return;
+    }
     if (this.running) {
       this.logger.warn('Ejecución omitida: ya hay un chequeo en curso.');
       return;

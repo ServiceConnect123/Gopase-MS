@@ -1,4 +1,5 @@
 import { ForbiddenException, Injectable, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { enviosAutomaticosActivos } from '../common/envios-wsp';
 import { Cron } from '@nestjs/schedule';
 import { FirebaseService } from '../firebase/firebase.service';
 import { DriveService } from '../drive/drive.service';
@@ -160,6 +161,8 @@ export class SoporteService {
   }
 
   private async avisarAdmin(caso: any, texto: string) {
+    // El caso se sigue en GoPase › Soporte; no se avisa por WhatsApp al admin.
+    if (!enviosAutomaticosActivos()) return;
     const tel = String(caso.creadorTelefono || '').replace(/\D/g, '');
     if (!tel) return;
     await this.whatsapp

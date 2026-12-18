@@ -1,4 +1,5 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { enviosAutomaticosActivos } from '../common/envios-wsp';
 import { createHash } from 'crypto';
 import { FirebaseService } from '../firebase/firebase.service';
 import { PaymentsService } from '../payments/payments.service';
@@ -254,7 +255,7 @@ export class PagosWspService implements OnModuleInit {
         const salida = await this.procesar(m);
         if (salida.reaccion && m.esGrupo) await this.whatsapp.reaccionar(m.conjunto, m.clave, salida.reaccion);
         if (salida.respuesta) await this.whatsapp.responder(m.conjunto, m.responderA, salida.respuesta);
-        if (salida.aviso) await this.whatsapp.sendMessage(salida.aviso.telefono, salida.aviso.texto, m.conjunto);
+        if (salida.aviso && enviosAutomaticosActivos()) await this.whatsapp.sendMessage(salida.aviso.telefono, salida.aviso.texto, m.conjunto);
       })
       .catch((e) => this.logger.error(`[pagos-wsp] ${m.conjunto}: ${e?.message}`));
     this.colas.set(clave, tarea);
@@ -438,6 +439,7 @@ export class PagosWspService implements OnModuleInit {
   }
 
   private async enviarInduccion(s: MensajeSinPago, cfg: ConfigPagosWsp, desde: number): Promise<void> {
+    if (!enviosAutomaticosActivos()) return;
     const conj = this.claveConj(s.conjunto);
     // Mandó el #pago mientras tanto (p. ej. respondiendo a la foto): nada que explicar.
     if ((this.ultimoPago.get(`${conj}|${s.responderA}`) || 0) >= desde) return;

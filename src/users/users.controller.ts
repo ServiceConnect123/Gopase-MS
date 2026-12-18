@@ -1,4 +1,5 @@
 import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Param, Post, Put, Query, Req } from '@nestjs/common';
+import { enviosAutomaticosActivos } from '../common/envios-wsp';
 import { errorWhatsapp, errorFechaIngreso } from './telefono.rules';
 import { ApiBody, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { UsersService, UserDTO } from './users.service';
@@ -142,8 +143,13 @@ export class UsersController {
     const conSesion = await this.usersInvite.usuariosConSesion().catch(() => new Set<string>());
     const r = await this.users.create(body, { unico: true, conSesion });
     if (!r.success || !r.usuario) return r;
-    // Al crearlo se le envían sus accesos por WhatsApp (uno a uno, dentro del
-    // tope diario del número). Si no sale, queda el botón "Enviar accesos".
+    // Los accesos ya no se envían solos al crear (refactor, HU-R2.6): la
+    // administración los envía a mano desde «Usuario creado» o la ficha
+    // (POST /users/:usuario/send-credentials). Solo si los envíos automáticos
+    // están activos y la app no pidió lo contrario, se envían como antes.
+    if (!enviosAutomaticosActivos() || (body as any)?.enviarAcceso === false) {
+      return { ...r, accesoEnviado: false };
+    }
     const conjunto = String((body as any)?.conjunto || (body as any)?.complex || '');
     const envio = await this.usersInvite
       .sendCredentials(r.usuario, conjunto)

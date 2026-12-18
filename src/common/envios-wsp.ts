@@ -1,0 +1,23 @@
+/**
+ * Envíos automáticos y masivos por WhatsApp (decisión del 17 dic 2026,
+ * refactor de diseño de GoPase).
+ *
+ * Solo se envían, a mano y a una persona a la vez:
+ *  - el comprobante (recibo) de un pago confirmado  → POST /notifications/send-receipt
+ *  - las credenciales de acceso                     → POST /users/:usuario/send-credentials
+ *
+ * Todo lo demás queda apagado: recordatorios de mora (cron y masivos),
+ * recordatorios de cobros extra, el aviso de pagos pendientes al admin, la
+ * difusión de noticias y avisos, las respuestas e inducción de pagos por
+ * WhatsApp, el envío de accesos al crear o aprobar un usuario y el aviso del
+ * caso de soporte al administrador.
+ *
+ * El código no se borra: con WSP_ENVIOS_AUTOMATICOS=true vuelve a funcionar
+ * como antes (por ejemplo, para pruebas).
+ */
+export function enviosAutomaticosActivos(env: NodeJS.ProcessEnv = process.env): boolean {
+  return String(env.WSP_ENVIOS_AUTOMATICOS || '').trim().toLowerCase() === 'true';
+}
+
+export const MENSAJE_ENVIOS_DESACTIVADOS =
+  'Los envíos masivos y automáticos por WhatsApp están desactivados. Solo se envían, a mano y a una persona, el comprobante de un pago y las credenciales de acceso.';
