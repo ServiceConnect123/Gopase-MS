@@ -3,7 +3,7 @@ import { runFinanceChat, type ChatTurn, type OwnerRow } from './finance-chat.ai'
 import { claveCache, generarConIA, guardarCache, hoyColombia, leerCache, parsearJsonIA, reducirImagen } from '../ai/gemini';
 import { hoyISO, pagaCuota } from '../tenants/tenant-rules';
 import { armarRecordatorio, MesMora, PlantillasMora, variablesRecordatorio } from './recordatorio-mora.rules';
-import { acuerdoVigente, evaluarEstadoCuenta, EstadoCuenta, ResultadoEstadoCuenta } from './estado-cuenta.rules';
+import { acuerdoVigente, evaluarEstadoCuenta, EstadoCuenta, mesSinPagoVencido, ResultadoEstadoCuenta } from './estado-cuenta.rules';
 import { inicioPorPagos, mesesConfirmadosAdmin } from './inicio-cobro.rules';
 import { construirIndice, datosDeConjunto, type IndiceConjuntos } from './indice-conjunto.rules';
 import { pagosDelConjunto } from './pagos-conjunto.rules';
@@ -444,7 +444,11 @@ export class PaymentsService {
    * Misma regla que getUserMonths, pero en una sola pasada por los pagos del
    * usuario (la lista admin lo calcula para todos los propietarios).
    */
-  private monthCodes(pagos: Pago[], u: Usuario, year: number, pagosAll?: Pago[]): { months: string; pendingCount: number; paidTotal: number } {
+  /**
+   * graciaActiva: si el mes en curso sigue en gracia sale 'd' (disponible);
+   * terminada la gracia sale 'm' (en mora), igual que en el estado de cuenta.
+   */
+  private monthCodes(pagos: Pago[], u: Usuario, year: number, pagosAll?: Pago[], graciaActiva = true): { months: string; pendingCount: number; paidTotal: number } {
     const now = new Date();
     const isCurrentYear = year === now.getFullYear();
     const todayMonthIndex = now.getMonth();
@@ -488,7 +492,7 @@ export class PaymentsService {
       }
       if (confirmed) months += 'p';
       else if (pending) { months += 'c'; pendingCount++; }
-      else if (!any && ((isCurrentYear && idx >= todayMonthIndex) || year > now.getFullYear())) months += 'd';
+      else if (!any && !mesSinPagoVencido(year * 12 + idx, now.getFullYear() * 12 + todayMonthIndex, graciaActiva)) months += 'd';
       else months += 'm';
     }
     return { months, pendingCount, paidTotal };
@@ -520,11 +524,16 @@ export class PaymentsService {
       const k = normUsuario(p.usuario);
       porConfirmar.set(k, (porConfirmar.get(k) || 0) + 1);
     }
+    // Gracia del mes en curso por conjunto (la tira de meses usa la misma regla que la mora).
+    const graciaPorConjunto = new Map<string, boolean>();
+    for (const c of Array.from(new Set(users.map((u) => String(u.conjunto || '').trim())))) {
+      graciaPorConjunto.set(c.toLowerCase(), await this.graciaActivaDe(c));
+    }
     const list: AdminListItem[] = users.map((u) => {
       const { paidCount, totalApplicable } = this.overallStatus(pagos, u, year, pagosAll);
       const est = alDiaHoy.get(u.usuario);
       const isAlDia = est?.alDia ?? false;
-      const { months, paidTotal } = this.monthCodes(pagos, u, year, pagosAll);
+      const { months, paidTotal } = this.monthCodes(pagos, u, year, pagosAll, graciaPorConjunto.get(String(u.conjunto || '').trim().toLowerCase()) ?? true);
       const pendingCount = porConfirmar.get(normUsuario(u.usuario)) || 0;
       return {
         estado: est?.estado ?? 'en_mora',
@@ -556,8 +565,9 @@ export class PaymentsService {
     const ingreso = this.inicioCobro(u, pagosAll);
     const ingresoYear = ingreso?.year ?? 0;
     const ingresoMonthIndex = ingreso?.monthIndex ?? -1;
-    const todayMonthIndex = new Date().getMonth();
-    const isCurrentYear = year === new Date().getFullYear();
+    const hoy = new Date();
+    const actualIdx = hoy.getFullYear() * 12 + hoy.getMonth();
+    const graciaActiva = await this.graciaActivaDe(String(u?.conjunto || ''), hoy);
 
     return MONTHS.map((month, idx) => {
       const userPayments = this.pagosDeUsuario(pagos, username).filter((p) =>
@@ -578,7 +588,8 @@ export class PaymentsService {
         const hasPending = userPayments.some((p) => p.estado === 'Pendiente' || p.estado === 'Parcial');
         if (hasConfirmed) { status = 'Pagado'; color = '#4CAF50'; icon = 'checkmark-circle'; }
         else if (hasPending) { status = 'Por confirmar'; color = '#FF9800'; icon = 'time'; }
-      } else if ((isCurrentYear && idx >= todayMonthIndex) || year > new Date().getFullYear()) {
+      } else if (!mesSinPagoVencido(year * 12 + idx, actualIdx, graciaActiva)) {
+        // Futuro, o el mes en curso mientras dura la gracia (regla única).
         status = 'Disponible'; color = '#2196F3'; icon = 'add-circle-outline';
       }
 
@@ -679,6 +690,17 @@ export class PaymentsService {
   }
 
   /** ¿Sigue vigente la gracia del mes actual? (hoy <= 1° del mes + N días corridos). */
+  /** ¿Sigue la gracia del mes en curso en este conjunto? (10 días si no está configurada). */
+  private async graciaActivaDe(conjunto: string, hoy: Date = new Date()): Promise<boolean> {
+    let dias = 10;
+    try {
+      if (conjunto.trim()) dias = await this.properties.getDiasGraciaPropietario(conjunto, 10);
+    } catch {
+      dias = 10;
+    }
+    return this.graciaVigente(hoy, dias);
+  }
+
   private graciaVigente(now: Date, diasGracia: number): boolean {
     const hoyMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
     const finGracia = new Date(now.getFullYear(), now.getMonth(), 1 + diasGracia);
@@ -1816,6 +1838,7 @@ export class PaymentsService {
     inicio = Math.max(inicio, this.idxDe(curY - 3, 0));
     const fin = this.idxDe(curY + 1, 11);
     const cob = await this.coberturaDe(usuario, fondo);
+    const graciaActiva = await this.graciaActivaDe(String(u?.conjunto || ''), hoy);
 
     const desde = this.idxDe(Math.floor(Math.min(inicio, this.idxDe(curY, 0)) / 12), 0);
     const meses: Array<{ anio: number; mes: string; idx: number; estado: any }> = [];
@@ -1824,7 +1847,8 @@ export class PaymentsService {
       let estado: string;
       if (i < inicio) estado = 'noAplica';
       else if (cob.has(i)) estado = cob.get(i)!;
-      else estado = i <= curIdx ? 'pendiente' : 'disponible';
+      // 'pendiente' = vencido: el mes en curso solo después de la gracia (regla única).
+      else estado = mesSinPagoVencido(i, curIdx, graciaActiva) ? 'pendiente' : 'disponible';
       if (primero === null && i >= inicio && !cob.has(i)) primero = i;
       meses.push({ anio: Math.floor(i / 12), mes: PaymentsService.MESES_ES[i % 12], idx: i, estado });
     }
