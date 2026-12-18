@@ -65,6 +65,24 @@ export class PaymentsController {
    * el admin al registrar un pago que hizo ese inquilino (debe ser inquilino de
    * la cuenta). Cualquier otro caso: sin "pagado por".
    */
+  /**
+   * Quién hace la acción (para «registró» y «confirmó» en el detalle del pago,
+   * HU-R2.7): usuario del token, su nombre y su rol. Sin token (procesos
+   * internos) no se marca nada.
+   */
+  private async actorDe(req: any): Promise<{ usuario: string; nombre: string; rol: string } | undefined> {
+    const usuario = String(req?.user?.sub || '').trim();
+    if (!usuario) return undefined;
+    let nombre = '';
+    try {
+      const u = await this.firebase.liveVal<any>(`mirror/usuarios/${usuario.replace(/[.#$/\[\]]/g, '_')}`);
+      nombre = String(u?.nombre || u?.name || '');
+    } catch {
+      /* sin perfil: queda solo el usuario */
+    }
+    return { usuario, nombre, rol: String(req?.user?.rol || '') };
+  }
+
   private async pagadoPorDe(req: any, cuenta: string, indicado?: unknown): Promise<PagadoPor | null> {
     const rol = String(req?.user?.rol || '').toLowerCase();
     if (rol === 'inquilino') return this.assertInquilinoPagaPor(req, cuenta);
@@ -606,6 +624,7 @@ export class PaymentsController {
       conjuntoId: body.conjuntoId,
       concepto: body.concepto,
       tipoRecaudo: body.tipoRecaudo,
+      registradoPor: await this.actorDe(req),
     });
   }
 
@@ -625,6 +644,7 @@ export class PaymentsController {
       esPersonal: personal,
       admin: body?.admin && Array.isArray(body.admin.periodos) && body.admin.periodos.length ? body.admin : null,
       extras: Array.isArray(body?.extras) ? body.extras : [],
+      registradoPor: await this.actorDe(req),
     });
   }
 
@@ -759,7 +779,7 @@ export class PaymentsController {
     },
   ) {
     await assertPuedeAdministrarPago(req, this.firebase, body?.id);
-    return this.payments.reviewPayment(body);
+    return this.payments.reviewPayment({ ...body, revisadoPor: await this.actorDe(req) });
   }
 
   @ApiOperation({ summary: 'El propietario se acoge a un acuerdo: abono (si hay) y meses cubiertos al día' })

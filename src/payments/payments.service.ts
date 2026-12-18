@@ -2002,6 +2002,8 @@ export class PaymentsService {
     periodos?: Array<{ mes: string; anio: number }>;
     // Quién pagó cuando no es el titular de la cuenta (un inquilino).
     pagadoPor?: { usuario: string; nombre: string; rol: string } | null;
+    // Quién lo registró en la app (para el detalle del pago).
+    registradoPor?: { usuario: string; nombre?: string; rol?: string };
   }): Promise<{ success: boolean; ids: string[]; pagos: Pago[]; message?: string }> {
     const db = this.firebase.db();
     const hoy = hoyISO();
@@ -2050,6 +2052,7 @@ export class PaymentsService {
         _fbWrite: true,
       };
       if (input.pagadoPor?.usuario) pago.pagadoPor = input.pagadoPor;
+      if (input.registradoPor?.usuario) pago.registradoPor = { ...input.registradoPor, en: pago.createdAt };
       updates[`mirror/pagos/${this.safeKey(id)}`] = pago;
       ids.push(id);
       pagos.push(pago);
@@ -2297,6 +2300,7 @@ export class PaymentsService {
     esPersonal: boolean;
     admin?: { periodos: Array<{ mes: string; anio: number }>; montoPerMonth: string | number } | null;
     extras: LineaExtra[];
+    registradoPor?: { usuario: string; nombre?: string; rol?: string };
   }): Promise<{ success: boolean; ids: string[]; pagos: Pago[]; message?: string }> {
     const extras = Array.isArray(input.extras) ? input.extras : [];
     const tieneAdmin = !!input.admin?.periodos?.length;
@@ -2347,6 +2351,7 @@ export class PaymentsService {
         conjuntoId: input.conjuntoId,
         tipoRecaudo: DEFAULT_FUND_NAME,
         pagadoPor: input.pagadoPor,
+        registradoPor: input.registradoPor,
       });
       if (!r.success) return r;
       ids.push(...r.ids);
@@ -2375,6 +2380,7 @@ export class PaymentsService {
       };
       if (l.cuotaN) pago.cuotaN = l.cuotaN;
       if (input.pagadoPor?.usuario) pago.pagadoPor = input.pagadoPor;
+      if (input.registradoPor?.usuario) pago.registradoPor = { ...input.registradoPor, en: pago.createdAt };
       updates[`mirror/pagos/${this.safeKey(id)}`] = pago;
       ids.push(id);
       pagos.push(pago);
@@ -2960,6 +2966,8 @@ export class PaymentsService {
     /** Confirmación: monto esperado (si el cliente lo sabe) y "aceptar como completo". */
     montoEsperado?: number;
     completo?: boolean;
+    /** Quién lo confirmó o rechazó (para el detalle del pago). */
+    revisadoPor?: { usuario: string; nombre?: string; rol?: string };
   }): Promise<{ success: boolean; message?: string; reservaMsg?: string; parcial?: boolean; faltante?: number; alertaComprobantes?: number }> {
     const db = this.firebase.db();
     const ref = db.ref(`mirror/pagos/${this.safeKey(input.id)}`);
@@ -2983,6 +2991,7 @@ export class PaymentsService {
     }
 
     const patch: Record<string, any> = { estado: input.estado, fechaRevision: new Date().toISOString(), _fbWrite: true };
+    if (input.revisadoPor?.usuario) patch.revisadoPor = { ...input.revisadoPor, en: patch.fechaRevision, estado: input.estado };
     if (input.valor !== undefined) patch.valor = String(input.valor);
     let alertaComprobantes: number | undefined;
     if (input.estado === 'Rechazado') {
