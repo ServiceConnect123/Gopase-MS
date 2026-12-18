@@ -444,7 +444,11 @@ export class PaymentsService {
    * Misma regla que getUserMonths, pero en una sola pasada por los pagos del
    * usuario (la lista admin lo calcula para todos los propietarios).
    */
-  private monthCodes(pagos: Pago[], u: Usuario, year: number, pagosAll?: Pago[]): { months: string; pendingCount: number; paidTotal: number } {
+  /**
+   * graciaActiva: si el mes en curso sigue en gracia sale 'd' (disponible);
+   * terminada la gracia sale 'm' (en mora), igual que en el estado de cuenta.
+   */
+  private monthCodes(pagos: Pago[], u: Usuario, year: number, pagosAll?: Pago[], graciaActiva = true): { months: string; pendingCount: number; paidTotal: number } {
     const now = new Date();
     const isCurrentYear = year === now.getFullYear();
     const todayMonthIndex = now.getMonth();
@@ -488,7 +492,7 @@ export class PaymentsService {
       }
       if (confirmed) months += 'p';
       else if (pending) { months += 'c'; pendingCount++; }
-      else if (!any && ((isCurrentYear && idx >= todayMonthIndex) || year > now.getFullYear())) months += 'd';
+      else if (!any && !mesSinPagoVencido(year * 12 + idx, now.getFullYear() * 12 + todayMonthIndex, graciaActiva)) months += 'd';
       else months += 'm';
     }
     return { months, pendingCount, paidTotal };
@@ -520,11 +524,16 @@ export class PaymentsService {
       const k = normUsuario(p.usuario);
       porConfirmar.set(k, (porConfirmar.get(k) || 0) + 1);
     }
+    // Gracia del mes en curso por conjunto (la tira usa la misma regla que la mora).
+    const graciaPorConjunto = new Map<string, boolean>();
+    for (const c of Array.from(new Set(users.map((u) => String(u.conjunto || '').trim())))) {
+      graciaPorConjunto.set(c.toLowerCase(), await this.graciaActivaDe(c));
+    }
     const list: AdminListItem[] = users.map((u) => {
       const { paidCount, totalApplicable } = this.overallStatus(pagos, u, year, pagosAll);
       const est = alDiaHoy.get(u.usuario);
       const isAlDia = est?.alDia ?? false;
-      const { months, paidTotal } = this.monthCodes(pagos, u, year, pagosAll);
+      const { months, paidTotal } = this.monthCodes(pagos, u, year, pagosAll, graciaPorConjunto.get(String(u.conjunto || '').trim().toLowerCase()) ?? true);
       const pendingCount = porConfirmar.get(normUsuario(u.usuario)) || 0;
       return {
         estado: est?.estado ?? 'en_mora',
