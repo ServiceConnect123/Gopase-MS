@@ -40,6 +40,8 @@ export interface DashboardUser {
   estado?: string;
   /** Portería: documento con los dígitos ocultos salvo los 3 últimos. */
   documentoOculto?: string;
+  /** Portería: inquilino con el arriendo vencido o el acceso retirado. */
+  desactivado?: boolean;
 }
 
 export interface OwnerMonth {
@@ -434,21 +436,24 @@ export class HomeService {
       for (const raw of conPropietario(userDocs)) {
         if (!esInquilino(raw?.rol)) continue;
         const estado = estadoInquilino(raw.inquilino || {});
-        if (estado !== 'activo' && estado !== 'programado') continue;
+        // Vencidos y revocados salen como «Desactivados» (decisión del refactor):
+        // portería debe saber que ya no ingresan como residentes. Sin estado de pago.
+        const desactivado = estado === 'vencido' || estado === 'revocado';
+        if (estado !== 'activo' && estado !== 'programado' && !desactivado) continue;
         const dueno = porDueno.get(normU(raw.propietarioUsuario));
         if (!dueno) continue; // de otro conjunto o sin propietario
         const doc = ocultarDocumento(raw?.documentNumber ?? raw?.cedula);
         usersWithStatus.push({
           ...this.mapUsuario(raw),
           ...(doc ? { documentoOculto: doc } : {}),
-          estado: dueno.estado,
           tipo: 'inquilino',
           propietarioUsuario: String(raw.propietarioUsuario || ''),
           propietarioNombre: String(raw.propietarioNombre || ''),
           propietarioTelefono: String(raw.propietarioTelefono || ''),
           estadoArriendo: estado,
-          paymentStatus: dueno.paymentStatus,
-          paymentAmount: dueno.paymentAmount,
+          ...(desactivado
+            ? { desactivado: true }
+            : { estado: dueno.estado, paymentStatus: dueno.paymentStatus, paymentAmount: dueno.paymentAmount }),
         });
       }
     }

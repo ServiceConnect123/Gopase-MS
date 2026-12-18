@@ -339,10 +339,11 @@ test('Inicio del vigilante incluye inquilinos vigentes con datos del propietario
   ];
   const payments = {
     readCollection: async (c) => (c === 'usuarios' ? users : []),
+    datosDelAlcance: async () => ({ pagos: [], usuarios: users }),
     getAlDiaReport: async () => ({ propietarios: [{ usuario: 'carlos', alDia: true }], totalAlDia: 1, totalMora: 0 }),
   };
   let verEstado = true;
-  const svc = new HomeService({}, payments, { porteriaVeEstado: async () => verEstado });
+  const svc = new HomeService({ read: async () => [] }, payments, { porteriaVeEstado: async () => verEstado });
   svc.readReportesConTope = async () => [];
   const r = await svc.getDashboard({ role: 'vigilante', complex: 'Villa', username: 'vigi', year: Number(hoy.slice(0, 4)) });
   assert.ok(r.usuarios.every((u) => !('paymentAmount' in u)), 'portería nunca recibe montos');
@@ -354,7 +355,12 @@ test('Inicio del vigilante incluye inquilinos vigentes con datos del propietario
   assert.strictEqual(ana.propietarioTelefono, '3001112233');
   assert.strictEqual(ana.paymentStatus, 'Al día', 'estado de pago de la unidad');
   assert.strictEqual(ana.placa1, 'KLM482');
-  assert.ok(!r.usuarios.some((u) => u.username === 'luis'), 'con acceso retirado no aparece');
+  // Con acceso retirado sale como desactivado, sin estado de pago (decisión del refactor).
+  const luis = r.usuarios.find((u) => u.username === 'luis');
+  assert.ok(luis && luis.desactivado === true, 'con acceso retirado sale como desactivado');
+  assert.strictEqual(luis.estadoArriendo, 'revocado');
+  assert.strictEqual(luis.paymentStatus, undefined);
+  assert.strictEqual(luis.estado, undefined);
   assert.strictEqual(r.counts.total, 1, 'los conteos siguen siendo de propietarios');
   // Con el permiso apagado: directorio sin estado.
   verEstado = false;
