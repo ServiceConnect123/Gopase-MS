@@ -29,6 +29,8 @@ import { PaymentsService } from '../payments/payments.service';
 import { AppConfigService } from '../billing/app-config.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { frontendUrl } from '../common/app-env';
+import { enviosAutomaticosActivos } from '../common/envios-wsp';
+import { LineaExtra } from '../payments/cobros-extra.rules';
 import { cifradoDisponible, cifrar, descifrar } from './pasarela-crypto';
 import {
   CobroPendiente, ModoPasarela, NOMBRE_PROVEEDOR, PROVEEDORES, ProveedorPasarela, RegistroPasarela, TxPasarela,
@@ -56,6 +58,8 @@ interface Cobro extends CobroPendiente {
   /** Para volver a crear los meses si el pago llega después de cancelar. */
   periodos: Array<{ mes: string; anio: number }>;
   cuota: number;
+  /** Cuotas de cobros obligatorios y aportes voluntarios del mismo cobro (HU-R3.2). */
+  extras?: LineaExtra[];
   conjuntoNombre: string;
   conjuntoId: string;
   pagadoPor?: { usuario: string; nombre: string; rol: string } | null;
@@ -476,6 +480,8 @@ export class PasarelasService {
   async crearSesion(opts: {
     usuario: string;
     periodos: Array<{ mes: string; anio: number }>;
+    /** Cuotas extra y aportes (opcional): se cobran en la misma sesión. */
+    extras?: LineaExtra[];
     pagadoPor?: { usuario: string; nombre: string; rol: string } | null;
     email?: string;
     nombre?: string;
@@ -488,11 +494,18 @@ export class PasarelasService {
     const r = await this.registro(c.key);
     if (!r || !estadoPublico(r).activa) return { success: false, message: 'El conjunto no tiene pagos en línea activos.' };
 
-    const v = await this.payments.validarPeriodos(opts.usuario, opts.periodos || []);
-    if (!v.ok) return { success: false, message: v.message };
-    const { cuota } = await this.payments.getPayableMonths(opts.usuario);
-    if (!cuota || cuota <= 0) return { success: false, message: 'El conjunto no tiene configurada la cuota de administración.' };
-    const monto = Math.round(cuota * v.periodos.length);
+    const extras = Array.isArray(opts.extras) ? opts.extras : [];
+    const pedidos = Array.isArray(opts.periodos) ? opts.periodos : [];
+    if (!pedidos.length && !extras.length) return { success: false, message: 'Elige al menos un mes o un cobro.' };
+    let periodos: Array<{ mes: string; anio: number }> = [];
+    let cuota = 0;
+    if (pedidos.length) {
+      const v = await this.payments.validarPeriodos(opts.usuario, pedidos);
+      if (!v.ok) return { success: false, message: v.message };
+      periodos = v.periodos;
+      cuota = (await this.payments.getPayableMonths(opts.usuario)).cuota;
+      if (!cuota || cuota <= 0) return { success: false, message: 'El conjunto no tiene configurada la cuota de administración.' };
+    }
 
     let s: Secretos;
     try {
@@ -502,8 +515,28 @@ export class PasarelasService {
     }
 
     const invoice = `GP${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`.toUpperCase();
-    const meses = v.periodos.map((p) => `${p.mes} ${p.anio}`);
-    const descripcion = `Administración ${meses.join(', ')} · ${opts.usuario}`.slice(0, 250);
+
+    // Las líneas quedan "Procesando" antes de abrir la pasarela: así se valida
+    // todo (meses, cuotas y aportes) y se conoce el monto exacto. Si la pasarela
+    // no responde, se borran.
+    const creados = await this.payments.crearPagoCompuesto({
+      usuario: opts.usuario,
+      estado: 'Procesando',
+      referencia: `${r.proveedor.toUpperCase()}:${invoice}`,
+      conjunto: c.nombre || conjunto,
+      conjuntoId: c.id,
+      pagadoPor: opts.pagadoPor || null,
+      esPersonal: true,
+      admin: periodos.length ? { periodos, montoPerMonth: cuota } : null,
+      extras,
+    });
+    if (!creados.success) return { success: false, message: creados.message || 'No se pudo registrar el pago.' };
+    const lineas = creados.pagos.map((p: any) => ({ titulo: String(p.concepto || ''), valor: Math.round(Number(p.valor) || 0) }));
+    const monto = lineas.reduce((t, l) => t + l.valor, 0);
+    const liberar = () => Promise.all(creados.ids.map((id) => this.payments.deletePayment(id))).catch(() => undefined);
+    if (monto <= 0) { await liberar(); return { success: false, message: 'El total a pagar es cero.' }; }
+    const meses = lineas.map((l) => l.titulo);
+    const descripcion = `${meses.join(', ')} · ${opts.usuario}`.slice(0, 250);
     const base = await this.base();
     const volverA = `${frontendUrl()}/app/payments?pasarela=${r.proveedor}&invoice=${invoice}`;
 
@@ -514,7 +547,7 @@ export class PasarelasService {
         const token = await this.loginApify(String(r.publicKey), s.privateKey);
         const payload: Record<string, any> = {
           checkout_version: '2',
-          name: `Administración ${c.nombre || conjunto}`,
+          name: `${periodos.length ? 'Administración' : 'Pago'} ${c.nombre || conjunto}`,
           currency: 'COP', amount: monto, description: descripcion, lang: 'ES', country: 'CO', invoice,
           test: r.modo === 'test',
           ...(base ? { confirmation: `${base}/pasarelas/epayco/webhook/${encodeURIComponent(c.key)}` } : {}),
@@ -553,13 +586,13 @@ export class PasarelasService {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s.accessToken}` },
           body: JSON.stringify({
-            items: v.periodos.map((p) => ({ title: `Administración ${p.mes} ${p.anio}`, quantity: 1, currency_id: 'COP', unit_price: cuota })),
+            items: lineas.map((l) => ({ title: l.titulo.slice(0, 250), quantity: 1, currency_id: 'COP', unit_price: l.valor })),
             payer: { ...(opts.email ? { email: opts.email } : {}), ...(opts.nombre ? { name: opts.nombre } : {}) },
             external_reference: invoice,
             back_urls: { success: volverA, failure: volverA, pending: volverA },
             auto_return: 'approved',
             ...(base ? { notification_url: `${base}/pasarelas/mercadopago/webhook/${encodeURIComponent(c.key)}` } : {}),
-            statement_descriptor: 'ADMINISTRACION',
+            statement_descriptor: periodos.length ? 'ADMINISTRACION' : 'CONJUNTO',
           }),
         });
         const data: any = await res.json().catch(() => ({}));
@@ -568,27 +601,14 @@ export class PasarelasService {
       }
     } catch (e: any) {
       this.logger.error(`[pasarelas] crearSesion ${c.key} (${r.proveedor}): ${e?.message}`);
+      await liberar();
       return { success: false, message: `${NOMBRE_PROVEEDOR[r.proveedor]} no respondió. Intenta de nuevo en un momento o paga por transferencia.` };
     }
-
-    // Los meses quedan "Procesando": nadie más puede pagarlos mientras tanto.
-    const creados = await this.payments.createPayments({
-      usuario: opts.usuario,
-      montoPerMonth: cuota,
-      periodos: v.periodos,
-      year: v.periodos[0].anio,
-      estado: 'Procesando',
-      referencia: `${r.proveedor.toUpperCase()}:${invoice}`,
-      conjunto: c.nombre || conjunto,
-      conjuntoId: c.id,
-      pagadoPor: opts.pagadoPor || null,
-    });
-    if (!creados.success) return { success: false, message: creados.message || 'No se pudo registrar el pago.' };
 
     const cobro: Cobro = {
       proveedor: r.proveedor, conjuntoKey: c.key, invoice, monto, usuario: opts.usuario, pagoIds: creados.ids,
       estado: 'procesando', creadoEn: new Date().toISOString(),
-      periodos: v.periodos, cuota, conjuntoNombre: c.nombre || conjunto, conjuntoId: c.id,
+      periodos, cuota, ...(extras.length ? { extras } : {}), conjuntoNombre: c.nombre || conjunto, conjuntoId: c.id,
       pagadoPor: opts.pagadoPor || null,
     };
     await this.db().ref(`${COBROS}/${safeKey(invoice)}`).set(cobro);
@@ -709,10 +729,12 @@ export class PasarelasService {
     const nota = `${NOMBRE_PROVEEDOR[proveedor]} · ref ${referencia}`;
     if (cobro.estado === 'cancelado' || cobro.estado === 'rechazado') {
       // El pago llegó después de liberar los meses: se vuelven a crear, ya confirmados.
-      const nuevos = await this.payments.createPayments({
-        usuario: cobro.usuario, montoPerMonth: cobro.cuota, periodos: cobro.periodos, year: cobro.periodos[0]?.anio,
-        estado: 'Confirmado', referencia: nota,
+      const nuevos = await this.payments.crearPagoCompuesto({
+        usuario: cobro.usuario, estado: 'Confirmado', referencia: nota,
         conjunto: cobro.conjuntoNombre, conjuntoId: cobro.conjuntoId, pagadoPor: cobro.pagadoPor || null,
+        esPersonal: true,
+        admin: cobro.periodos?.length ? { periodos: cobro.periodos, montoPerMonth: cobro.cuota } : null,
+        extras: cobro.extras || [],
       });
       if (!nuevos.success) {
         this.logger.error(`[pasarelas] ${invoice} pagado tarde pero no se pudo registrar: ${nuevos.message}`);
@@ -739,6 +761,12 @@ export class PasarelasService {
     const ref = this.db().ref(`${COBROS}/${safeKey(invoice)}/recibo`);
     void (async () => {
       // Reserva: si dos confirmaciones llegan juntas (navegador y aviso), solo una envía.
+      // Sin envíos automáticos por WhatsApp: el recibo queda en la app (Mis pagos)
+      // y la administración puede enviarlo a mano desde Pagos.
+      if (!enviosAutomaticosActivos()) {
+        await ref.transaction((actual: any) => (actual ? undefined : { estado: 'manual', at: new Date().toISOString() }));
+        return;
+      }
       const t = await ref.transaction((actual: any) => (actual ? undefined : { estado: 'enviando', at: new Date().toISOString() }));
       if (!t.committed) return;
       try {
@@ -752,9 +780,10 @@ export class PasarelasService {
           return;
         }
         const nombre = String(u.nombre || r.usuario).split(' ')[0];
-        const meses = cobro.periodos.length;
+        const meses = cobro.periodos?.length || 0;
         const total = new Intl.NumberFormat('es-CO').format(cobro.monto);
-        const caption = `Hola ${nombre}, recibimos tu pago en línea de *${meses > 1 ? `${meses} meses` : `Administración ${cobro.periodos[0]?.mes} ${cobro.periodos[0]?.anio}`}* por *$ ${total}*. ` +
+        const que = cobro.extras?.length ? 'tu pago en línea' : `tu pago en línea de *${meses > 1 ? `${meses} meses` : `Administración ${cobro.periodos[0]?.mes} ${cobro.periodos[0]?.anio}`}*`;
+        const caption = `Hola ${nombre}, recibimos ${que} por *$ ${total}*. ` +
           `Ya quedaste al día. Referencia: ${r.data.referencia || invoice}. Conjunto ${r.conjunto}.`;
         const envio = await this.notifications.sendReceipt({ telefono, caption, receipt: r.data, conjunto: r.conjunto });
         await ref.set({ estado: envio.ok ? 'enviado' : 'fallo', detalle: envio.message, at: new Date().toISOString() });

@@ -36,6 +36,12 @@ export interface DashboardUser {
   estadoArriendo?: string;
   paymentStatus?: 'Al día' | 'Pendiente';
   paymentAmount?: number;
+  /** Portería: estado de la unidad con la regla única (solo si la administración lo permite). */
+  estado?: string;
+  /** Portería: documento con los dígitos ocultos salvo los 3 últimos. */
+  documentoOculto?: string;
+  /** Portería: inquilino con el arriendo vencido o el acceso retirado. */
+  desactivado?: boolean;
 }
 
 export interface OwnerMonth {
@@ -58,6 +64,14 @@ const MONTHS = [
   'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
   'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre',
 ];
+
+
+/** Documento con los dígitos ocultos salvo los 3 últimos («•••••123»). '' si no hay. */
+export function ocultarDocumento(v: unknown): string {
+  const d = String(v ?? '').replace(/\s/g, '');
+  if (d.length < 4) return '';
+  return '•'.repeat(Math.min(d.length - 3, 7)) + d.slice(-3);
+}
 
 @Injectable()
 export class HomeService {
@@ -378,6 +392,8 @@ export class HomeService {
     const normU = (s: string) => String(s || '').trim().toLowerCase();
     const alDiaByUser = new Map<string, boolean>();
     for (const p of reporte.propietarios) alDiaByUser.set(normU(p.usuario), p.alDia);
+    const estadoByUser = new Map<string, string>();
+    for (const p of reporte.propietarios as any[]) if (p.estado) estadoByUser.set(normU(p.usuario), String(p.estado));
 
     // Monto del mes seleccionado (solo informativo para la tarjeta; no define el estado).
     // Se suma en una sola pasada sobre los pagos (antes era usuarios x pagos).
@@ -408,22 +424,36 @@ export class HomeService {
     // Portería: también los inquilinos vigentes (o por empezar), con la unidad y
     // los datos de su propietario; el estado de pago es el de la unidad.
     if (role === 'vigilante') {
+      // Estado de la unidad (regla única) y documento oculto, solo para portería.
+      const docDe = new Map<string, string>();
+      for (const raw of userDocs as any[]) docDe.set(normU(raw?.usuario), ocultarDocumento(raw?.documentNumber ?? raw?.cedula));
+      for (const u of usersWithStatus) {
+        u.estado = estadoByUser.get(normU(u.username)) || (u.paymentStatus === 'Al día' ? 'al_dia' : 'en_mora');
+        const d = docDe.get(normU(u.username));
+        if (d) u.documentoOculto = d;
+      }
       const porDueno = new Map(usersWithStatus.map((u) => [normU(u.username), u]));
       for (const raw of conPropietario(userDocs)) {
         if (!esInquilino(raw?.rol)) continue;
         const estado = estadoInquilino(raw.inquilino || {});
-        if (estado !== 'activo' && estado !== 'programado') continue;
+        // Vencidos y revocados salen como «Desactivados» (decisión del refactor):
+        // portería debe saber que ya no ingresan como residentes. Sin estado de pago.
+        const desactivado = estado === 'vencido' || estado === 'revocado';
+        if (estado !== 'activo' && estado !== 'programado' && !desactivado) continue;
         const dueno = porDueno.get(normU(raw.propietarioUsuario));
         if (!dueno) continue; // de otro conjunto o sin propietario
+        const doc = ocultarDocumento(raw?.documentNumber ?? raw?.cedula);
         usersWithStatus.push({
           ...this.mapUsuario(raw),
+          ...(doc ? { documentoOculto: doc } : {}),
           tipo: 'inquilino',
           propietarioUsuario: String(raw.propietarioUsuario || ''),
           propietarioNombre: String(raw.propietarioNombre || ''),
           propietarioTelefono: String(raw.propietarioTelefono || ''),
           estadoArriendo: estado,
-          paymentStatus: dueno.paymentStatus,
-          paymentAmount: dueno.paymentAmount,
+          ...(desactivado
+            ? { desactivado: true }
+            : { estado: dueno.estado, paymentStatus: dueno.paymentStatus, paymentAmount: dueno.paymentAmount }),
         });
       }
     }
@@ -444,7 +474,7 @@ export class HomeService {
     // Portería nunca ve montos; si está al día, solo si el admin lo habilitó.
     if (role === 'vigilante') {
       const verEstado = this.properties ? await this.properties.porteriaVeEstado(complex || '') : false;
-      const usuarios = usersWithStatus.map(({ paymentAmount, ...u }: any) => (verEstado ? u : { ...u, paymentStatus: undefined }));
+      const usuarios = usersWithStatus.map(({ paymentAmount, ...u }: any) => (verEstado ? u : { ...u, paymentStatus: undefined, estado: undefined }));
       if (!verEstado) usuarios.sort((a: any, b: any) => String(a.unidad || a.username).localeCompare(String(b.unidad || b.username), 'es', { numeric: true }));
       return {
         role, vigilanteEnTurno, usuarios, ownerMonths: [], verEstado,

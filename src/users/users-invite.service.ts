@@ -13,6 +13,7 @@
 //      del módulo activity-audit (AUDIT_FIREBASE_DATABASE_URL).
 //    - Los usuarios sin sesión registrada se consideran "nunca ingresaron".
 //    - El admin puede enviarles su usuario + una contraseña temporal por WhatsApp.
+import { enviosAutomaticosActivos } from '../common/envios-wsp';
 import { randomInt } from 'crypto';
 import { Injectable, Logger, Inject, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -344,7 +345,9 @@ export class UsersInviteService {
     });
 
     let enviado = false;
-    if (normTelefono(datos.phone).length >= 7) {
+    // Sin envíos automáticos: la app muestra las credenciales para que la
+    // administración las comparta o las envíe a mano.
+    if (enviosAutomaticosActivos() && normTelefono(datos.phone).length >= 7) {
       const env = await this.sendCredentials(r.usuario, conjunto).catch(() => ({ success: false }));
       enviado = !!env.success;
     }

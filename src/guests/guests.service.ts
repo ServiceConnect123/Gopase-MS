@@ -1,7 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Optional, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as QRCode from 'qrcode';
 import { FirebaseService } from '../firebase/firebase.service';
+import { AvisosService } from '../avisos/avisos.service';
 import { horaColombia, hoyISO } from '../tenants/tenant-rules';
 import { firmaEnlace, firmaValida, generarCodigo, mensajeCompartir, normCodigoInvitado, validezQr } from './guest-qr';
 import { frontendUrl } from '../common/app-env';
@@ -37,6 +38,7 @@ export class GuestsService {
   constructor(
     private readonly firebase: FirebaseService,
     config: ConfigService,
+    @Optional() private readonly avisos?: AvisosService,
   ) {
     this.secreto = config.get<string>('JWT_SECRET', 'gopase-dev-secret-change-me');
     this.frontendUrl = frontendUrl(config.get<string>('FRONTEND_URL'));
@@ -414,6 +416,18 @@ export class GuestsService {
       motivo: v.motivo,
       mensaje: v.valido ? 'Muéstrale este QR al vigilante al llegar.' : v.mensaje,
     };
+    // Marca del conjunto para la página del invitado (HU-R4.3): logo, color y
+    // dirección para «Cómo llegar». Si no hay marca, la página usa la de GoPase.
+    try {
+      const m: any = data.conjunto && this.avisos ? await this.avisos.marca(data.conjunto) : null;
+      if (m) data.marca = { logo: m.logoConjunto || '', color: m.colorPrincipal || '', direccion: m.direccion || '' };
+    } catch { /* sin marca */ }
+    if (!data.marca?.direccion) {
+      const c = (await this.firebase.liveValues<any>('mirror/conjuntos').catch(() => [] as any[]))
+        .find((x: any) => [x?.nombre, x?.id].some((v) => String(v ?? '').trim().toLowerCase() === String(data.conjunto).trim().toLowerCase()));
+      const dir = [c?.direccion, c?.ciudad].map((v) => String(v ?? '').trim()).filter(Boolean).join(', ');
+      if (dir) data.marca = { ...(data.marca || { logo: '', color: '' }), direccion: dir };
+    }
     // El QR solo se entrega mientras sirve (hoy, sin usar ni anular).
     if (v.valido) {
       data.codigo = inv.qr.codigo;

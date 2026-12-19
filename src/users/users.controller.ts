@@ -1,4 +1,5 @@
 import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Param, Post, Put, Query, Req } from '@nestjs/common';
+import { enviosAutomaticosActivos } from '../common/envios-wsp';
 import { errorWhatsapp, errorFechaIngreso } from './telefono.rules';
 import { ApiBody, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { UsersService, UserDTO } from './users.service';
@@ -142,8 +143,12 @@ export class UsersController {
     const conSesion = await this.usersInvite.usuariosConSesion().catch(() => new Set<string>());
     const r = await this.users.create(body, { unico: true, conSesion });
     if (!r.success || !r.usuario) return r;
-    // Al crearlo se le envían sus accesos por WhatsApp (uno a uno, dentro del
-    // tope diario del número). Si no sale, queda el botón "Enviar accesos".
+    // Los accesos no se envían por WhatsApp (decisión del 18 dic 2026): la
+    // administración los da con «Generar acceso temporal». Solo si los envíos
+    // automáticos están activos (pruebas) y la app no pidió lo contrario.
+    if (!enviosAutomaticosActivos() || (body as any)?.enviarAcceso === false) {
+      return { ...r, accesoEnviado: false };
+    }
     const conjunto = String((body as any)?.conjunto || (body as any)?.complex || '');
     const envio = await this.usersInvite
       .sendCredentials(r.usuario, conjunto)
@@ -260,41 +265,6 @@ export class UsersController {
     return this.accesos.activar(token || '', String(body?.clave || ''));
   }
 
-  @ApiOperation({ summary: 'Kit de accesos del conjunto (admin): enlace wa.me, mensaje para el grupo, links y seguimiento.' })
-  @Get('accesos/kit')
-  async kitAccesos(@Req() req: any, @Query('conjunto') conjunto?: string) {
-    const c = await this.conjuntoAdmin(req, conjunto);
-    const [usuarios, conSesion] = await Promise.all([
-      this.users.list(c),
-      this.usersInvite.usuariosConSesion().catch(() => new Set<string>()),
-    ]);
-    return this.accesos.kit(c, usuarios, conSesion);
-  }
-
-  @ApiOperation({ summary: 'Links informativos que se agregan a los accesos del conjunto (admin).' })
-  @Put('accesos/config')
-  async configAccesos(@Req() req: any, @Body() body: { conjunto?: string; links?: unknown }) {
-    const c = await this.conjuntoAdmin(req, body?.conjunto);
-    return this.accesos.guardarConfig(c, body?.links);
-  }
-
-  @ApiOperation({ summary: 'Envío masivo de usuario y clave: cuántos lo recibirían y estado del último envío (admin).' })
-  @Get('send-credentials-bulk')
-  async envioMasivoPreview(@Req() req: any, @Query('conjunto') conjunto?: string) {
-    const c = await this.conjuntoAdmin(req, conjunto);
-    return this.usersInvite.previewEnvioMasivo(c, this.actor(req));
-  }
-
-  @ApiOperation({ summary: 'Inicia el envío masivo de usuario y clave temporal por WhatsApp (admin). alcance: sin-sesion | todos' })
-  @Post('send-credentials-bulk')
-  async envioMasivo(@Req() req: any, @Body() body: { conjunto?: string; alcance?: string; link?: string; links?: unknown }) {
-    await this.conjuntoAdmin(req, body?.conjunto);
-    // Desactivado: WhatsApp restringió el número global por envío masivo a
-    // chats nuevos. Los accesos se entregan uno a uno o cuando el residente
-    // escribe primero. (El código del envío se conserva en UsersInviteService.)
-    return { success: false, message: 'El envío masivo de accesos está desactivado. Envía los accesos uno por uno.' };
-  }
-
   @ApiOperation({ summary: 'Solicitudes de registro por QR del conjunto (admin). estado=pendiente|aprobada|rechazada|todas' })
   @Get('solicitudes')
   async solicitudes(@Req() req: any, @Query('conjunto') conjunto?: string, @Query('estado') estado?: string) {
@@ -349,19 +319,5 @@ export class UsersController {
     // Resetea la clave y la devuelve: solo la administración del conjunto.
     await assertPuedeGestionar(req, this.firebase, username || '', { permitirPropio: false });
     return this.usersInvite.generateTempAccess(username || '');
-  }
-
-  @ApiOperation({
-    summary: 'Envía las credenciales de un usuario por WhatsApp.',
-    description: 'Envía usuario + contraseña temporal al número registrado del propietario.',
-  })
-  @Post(':username/send-credentials')
-  async sendCredentials(
-    @Req() req: any,
-    @Param('username') username: string,
-    @Query('conjunto') conjunto: string,
-  ) {
-    await assertPuedeGestionar(req, this.firebase, username || '', { permitirPropio: false });
-    return this.usersInvite.sendCredentials(username || '', conjunto || '');
   }
 }

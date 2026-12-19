@@ -135,18 +135,21 @@ test('con aprobación: el registro queda pendiente y no crea la cuenta', async (
   assert.deepStrictEqual(lista.data[0].advertencias.map((a) => a.tipo), ['unidad'], 'la unidad ya es de Ana');
 });
 
-test('aprobar con cambios crea la cuenta, envía credenciales y no se puede aprobar dos veces', async () => {
+test('aprobar con cambios crea la cuenta, devuelve las credenciales sin enviarlas y no se puede aprobar dos veces', async () => {
+  // Sin envíos automáticos por WhatsApp (decisión del 17 dic 2026): la
+  // administración comparte o envía a mano las credenciales.
   const { fb, svc, creados, enviados } = escenario();
   await svc.selfRegister('ok', { nombre: 'Luis Torres', phone: '3115550000', parcela: 'T3 402' });
   const id = Object.keys(fb.data.solicitudes_registro['villa sol'])[0];
 
   const r = await svc.aprobarSolicitud('Villa Sol', id, { parcela: 'Torre 3 Apto 403' }, 'admin1');
   assert.strictEqual(r.success, true);
-  assert.strictEqual(r.enviadoPorWhatsapp, true);
+  assert.strictEqual(r.enviadoPorWhatsapp, false);
+  assert.strictEqual(r.credenciales.usuario, r.usuario);
   assert.strictEqual(creados.length, 1);
   assert.strictEqual(creados[0].parcela, 'Torre 3 Apto 403');
   assert.strictEqual(creados[0].rol, 'propietario');
-  assert.ok(enviados.some((e) => e.tel === 'cred'));
+  assert.ok(!enviados.some((e) => e.tel === 'cred'), 'no se envían credenciales solas');
   const s = fb.data.solicitudes_registro['villa sol'][id];
   assert.strictEqual(s.estado, 'aprobada');
   assert.strictEqual(s.resueltaPor, 'admin1');
@@ -154,6 +157,20 @@ test('aprobar con cambios crea la cuenta, envía credenciales y no se puede apro
   const otra = await svc.aprobarSolicitud('Villa Sol', id, undefined, 'admin2');
   assert.strictEqual(otra.success, false);
   assert.strictEqual(creados.length, 1);
+});
+
+test('con WSP_ENVIOS_AUTOMATICOS=true se envían las credenciales al aprobar, como antes', async () => {
+  process.env.WSP_ENVIOS_AUTOMATICOS = 'true';
+  try {
+    const { fb, svc, enviados } = escenario();
+    await svc.selfRegister('ok', { nombre: 'Ana Ruiz', phone: '3115551111', parcela: 'T1 101' });
+    const id = Object.keys(fb.data.solicitudes_registro['villa sol'])[0];
+    const r = await svc.aprobarSolicitud('Villa Sol', id, undefined, 'admin1');
+    assert.strictEqual(r.enviadoPorWhatsapp, true);
+    assert.ok(enviados.some((e) => e.tel === 'cred'));
+  } finally {
+    delete process.env.WSP_ENVIOS_AUTOMATICOS;
+  }
 });
 
 test('aprobar sin teléfono devuelve credenciales para el admin', async () => {

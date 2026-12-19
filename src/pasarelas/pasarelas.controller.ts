@@ -94,6 +94,7 @@ export class PasarelasController {
     return this.pasarelas.crearSesion({
       usuario,
       periodos: Array.isArray(body?.periodos) ? body.periodos : [],
+      extras: Array.isArray(body?.extras) ? body.extras : [],
       pagadoPor,
       email: body?.email,
       nombre: body?.nombre,
