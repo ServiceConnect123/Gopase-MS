@@ -80,7 +80,7 @@ const PLANES_BASE = [
   },
   {
     id: 'medio',
-    nombre: 'Portería y Citofonía',
+    nombre: 'Portería y accesos',
     descripcion:
       'Todo lo del plan Básico más control de acceso para vigilantes, registro de invitados y eventos/asambleas del conjunto.',
     precioMensual: 200000,

@@ -44,7 +44,7 @@ export const RANGOS_DEFAULT: Record<string, RangoPrecio[]> = {
     { hasta: 300, precioMensual: 280000 },
   ],
   premium: [
-    { hasta: 50, precioMensual: 270000 },
+    { hasta: 50, precioMensual: 199000 },
     { hasta: 150, precioMensual: 360000 },
     { hasta: 300, precioMensual: 500000 },
   ],

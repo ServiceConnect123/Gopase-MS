@@ -15,8 +15,8 @@ const {
 const premium = { precioMensual: 360000, rangos: RANGOS_DEFAULT.premium, esEspecial: false };
 
 test('cada rango cobra su precio, incluidos los bordes', () => {
-  assert.deepStrictEqual(precioPara(premium, 1), { precioMensual: 270000, aLaMedida: false, rango: { desde: 1, hasta: 50 } });
-  assert.strictEqual(precioPara(premium, 50).precioMensual, 270000);
+  assert.deepStrictEqual(precioPara(premium, 1), { precioMensual: 199000, aLaMedida: false, rango: { desde: 1, hasta: 50 } });
+  assert.strictEqual(precioPara(premium, 50).precioMensual, 199000);
   assert.deepStrictEqual(precioPara(premium, 51), { precioMensual: 360000, aLaMedida: false, rango: { desde: 51, hasta: 150 } });
   assert.strictEqual(precioPara(premium, 150).precioMensual, 360000);
   assert.strictEqual(precioPara(premium, 151).precioMensual, 500000);
