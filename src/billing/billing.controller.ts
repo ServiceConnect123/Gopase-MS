@@ -55,6 +55,9 @@ export class BillingController {
       required: ['conjunto', 'monto'],
     },
   })
+  // Los conjuntos pagan su plan solo con ePayco (el pago lo registra
+  // EpaycoService). Registrar una factura a mano queda para el superAdmin.
+  @UseGuards(SuperAdminGuard)
   @Post()
   async create(@Body() body: any) {
     return this.billing.create(body);
@@ -88,6 +91,8 @@ export class BillingController {
       required: ['comprobanteUrl'],
     },
   })
+  // Ya no se anexan comprobantes desde el conjunto (pago solo con ePayco).
+  @UseGuards(SuperAdminGuard)
   @Post(':id/comprobante')
   async addComprobante(@Param('id') id: string, @Body() body: any) {
     return this.billing.addComprobante(id, body);
