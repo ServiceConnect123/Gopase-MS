@@ -88,7 +88,7 @@ export class PlansController {
         rangos: {
           type: 'array',
           items: { type: 'object', properties: { hasta: { type: 'number' }, precioMensual: { type: 'number' } } },
-          example: [{ hasta: 50, precioMensual: 99000 }, { hasta: 150, precioMensual: 130000 }, { hasta: 300, precioMensual: 180000 }],
+          example: [{ hasta: 50, precioMensual: 99000 }, { hasta: 130, precioMensual: 130000 }, { hasta: 300, precioMensual: 180000 }],
         },
         modulos: { type: 'array', items: { type: 'string' } },
       },

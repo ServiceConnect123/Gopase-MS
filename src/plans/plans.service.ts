@@ -18,7 +18,7 @@ import type { UnidadesInfo } from './pricing';
  *   esBase (bool), esEspecial (bool), baseId (plan del que se clonó),
  *   rangos ([{ hasta, precioMensual }], solo planes base): precio según el
  *   número de unidades del conjunto (ver ./pricing). En los planes base,
- *   precioMensual es solo el precio de referencia (rango 51–150 unidades).
+ *   precioMensual es solo el precio de referencia (rango 51–130 unidades).
  *
  * Cuando se consulta con un conjunto (catálogo del conjunto o su plan), cada
  * plan sale con el precio YA calculado para ese conjunto en precioMensual, más
