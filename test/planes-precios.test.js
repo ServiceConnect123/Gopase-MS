@@ -15,12 +15,12 @@ const {
 const premium = { precioMensual: 360000, rangos: RANGOS_DEFAULT.premium, esEspecial: false };
 
 test('cada rango cobra su precio, incluidos los bordes', () => {
-  assert.deepStrictEqual(precioPara(premium, 1), { precioMensual: 270000, aLaMedida: false, rango: { desde: 1, hasta: 50 } });
-  assert.strictEqual(precioPara(premium, 50).precioMensual, 270000);
-  assert.deepStrictEqual(precioPara(premium, 51), { precioMensual: 360000, aLaMedida: false, rango: { desde: 51, hasta: 150 } });
-  assert.strictEqual(precioPara(premium, 150).precioMensual, 360000);
-  assert.strictEqual(precioPara(premium, 151).precioMensual, 500000);
-  assert.strictEqual(precioPara(premium, 300).precioMensual, 500000);
+  assert.deepStrictEqual(precioPara(premium, 1), { precioMensual: 99000, aLaMedida: false, rango: { desde: 1, hasta: 50 } });
+  assert.strictEqual(precioPara(premium, 50).precioMensual, 99000);
+  assert.deepStrictEqual(precioPara(premium, 51), { precioMensual: 149000, aLaMedida: false, rango: { desde: 51, hasta: 130 } });
+  assert.strictEqual(precioPara(premium, 130).precioMensual, 149000);
+  assert.strictEqual(precioPara(premium, 131).precioMensual, 229000);
+  assert.strictEqual(precioPara(premium, 300).precioMensual, 229000);
 });
 
 test('más de 300 unidades es a la medida', () => {
@@ -97,6 +97,6 @@ test('se cobra con el mayor entre declaradas y reales', () => {
   assert.deepStrictEqual(unidadesInfo(40, 63), { declaradas: 40, reales: 63, efectivas: 63 });
   assert.deepStrictEqual(unidadesInfo(120, 30), { declaradas: 120, reales: 30, efectivas: 120 });
   assert.deepStrictEqual(unidadesInfo(0, 25), { declaradas: 0, reales: 25, efectivas: 25 });
-  // 40 declaradas pero 63 reales: pasa del rango "Hasta 50" a "51–150".
-  assert.strictEqual(precioPara(premium, unidadesInfo(40, 63).efectivas).precioMensual, 360000);
+  // 40 declaradas pero 63 reales: pasa del rango "Hasta 50" a "51–130".
+  assert.strictEqual(precioPara(premium, unidadesInfo(40, 63).efectivas).precioMensual, 149000);
 });

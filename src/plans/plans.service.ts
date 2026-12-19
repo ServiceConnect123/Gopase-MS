@@ -18,7 +18,7 @@ import type { UnidadesInfo } from './pricing';
  *   esBase (bool), esEspecial (bool), baseId (plan del que se clonó),
  *   rangos ([{ hasta, precioMensual }], solo planes base): precio según el
  *   número de unidades del conjunto (ver ./pricing). En los planes base,
- *   precioMensual es solo el precio de referencia (rango 51–150 unidades).
+ *   precioMensual es solo el precio de referencia (rango 51–130 unidades).
  *
  * Cuando se consulta con un conjunto (catálogo del conjunto o su plan), cada
  * plan sale con el precio YA calculado para ese conjunto en precioMensual, más
@@ -69,7 +69,7 @@ const PLANES_BASE = [
     nombre: 'Básico',
     descripcion:
       'Comunicación con residentes: noticias y cartelera digital, PQRS, reportes de la comunidad, reserva de zonas comunes, directorio de propietarios y acuerdos.',
-    precioMensual: 130000,
+    precioMensual: 59000,
     moneda: 'COP',
     descuentoAnual: 0.1,
     modulos: MODULOS_BASICO,
@@ -80,10 +80,10 @@ const PLANES_BASE = [
   },
   {
     id: 'medio',
-    nombre: 'Portería y Citofonía',
+    nombre: 'Portería y accesos',
     descripcion:
       'Todo lo del plan Básico más control de acceso para vigilantes, registro de invitados y eventos/asambleas del conjunto.',
-    precioMensual: 200000,
+    precioMensual: 99000,
     moneda: 'COP',
     descuentoAnual: 0.1,
     modulos: MODULOS_MEDIO,
@@ -97,7 +97,7 @@ const PLANES_BASE = [
     nombre: 'Premium',
     descripcion:
       'Todo lo anterior más gestión de pagos y recaudo, gastos e ingresos, carga masiva, finanzas y reportes de cartera, y administración de roles.',
-    precioMensual: 360000,
+    precioMensual: 149000,
     moneda: 'COP',
     descuentoAnual: 0.1,
     modulos: MODULOS_PREMIUM,
@@ -107,6 +107,9 @@ const PLANES_BASE = [
     baseId: '',
   },
 ];
+
+/** Nombres anteriores de los planes base, que se reemplazan por el actual. */
+const NOMBRES_VIEJOS: Record<string, string[]> = { medio: ['Portería y Citofonía'] };
 
 @Injectable()
 export class PlansService {
@@ -203,6 +206,21 @@ export class PlansService {
           await ref.child(key).update({ rangos: base.rangos, _fbWrite: true });
         } catch (e: any) {
           this.logger.warn(`[plans] no se pudieron agregar rangos a '${base.id}': ${e?.message}`);
+        }
+      } else {
+        // Ajustes de datos ya guardados: nombre viejo del plan medio y precio de
+        // referencia (el del segundo rango) desalineado con la tabla de rangos.
+        const prev = existentes[key];
+        const patch: Record<string, any> = {};
+        if (NOMBRES_VIEJOS[base.id]?.includes(String(prev.nombre ?? '').trim())) patch.nombre = base.nombre;
+        const ref2 = normRangos(prev.rangos)[1]?.precioMensual;
+        if (ref2 && Number(prev.precioMensual) !== ref2) patch.precioMensual = ref2;
+        if (Object.keys(patch).length) {
+          try {
+            await ref.child(key).update({ ...patch, _fbWrite: true });
+          } catch (e: any) {
+            this.logger.warn(`[plans] no se pudo ajustar '${base.id}': ${e?.message}`);
+          }
         }
       }
     }

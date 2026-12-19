@@ -4,7 +4,7 @@
  * probarlas y reutilizarlas (catálogo, plan del conjunto, cobro con ePayco).
  *
  * Cada plan base tiene una tabla `rangos` ordenada de menor a mayor:
- *   [{ hasta: 50, precioMensual: 99000 }, { hasta: 150, ... }, { hasta: 300, ... }]
+ *   [{ hasta: 50, precioMensual: 99000 }, { hasta: 130, ... }, { hasta: 300, ... }]
  * Un conjunto paga el precio del primer rango cuyo `hasta` sea >= sus unidades.
  * Si tiene más unidades que el último rango, el plan es "a la medida": no tiene
  * precio público y el superAdmin le crea un plan especial.
@@ -33,20 +33,21 @@ export const UNIDADES_MAX = 10000;
 
 /** Tabla de precios por defecto de los planes base (COP/mes). */
 export const RANGOS_DEFAULT: Record<string, RangoPrecio[]> = {
+  // Precios de lanzamiento (dic 2026, + IVA): compiten con las apps básicas.
   basico: [
-    { hasta: 50, precioMensual: 99000 },
-    { hasta: 150, precioMensual: 130000 },
-    { hasta: 300, precioMensual: 180000 },
+    { hasta: 50, precioMensual: 39000 },
+    { hasta: 130, precioMensual: 59000 },
+    { hasta: 300, precioMensual: 89000 },
   ],
   medio: [
-    { hasta: 50, precioMensual: 150000 },
-    { hasta: 150, precioMensual: 200000 },
-    { hasta: 300, precioMensual: 280000 },
+    { hasta: 50, precioMensual: 69000 },
+    { hasta: 130, precioMensual: 99000 },
+    { hasta: 300, precioMensual: 149000 },
   ],
   premium: [
-    { hasta: 50, precioMensual: 270000 },
-    { hasta: 150, precioMensual: 360000 },
-    { hasta: 300, precioMensual: 500000 },
+    { hasta: 50, precioMensual: 99000 },
+    { hasta: 130, precioMensual: 149000 },
+    { hasta: 300, precioMensual: 229000 },
   ],
 };
 
