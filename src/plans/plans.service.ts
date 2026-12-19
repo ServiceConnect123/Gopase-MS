@@ -69,7 +69,7 @@ const PLANES_BASE = [
     nombre: 'Básico',
     descripcion:
       'Comunicación con residentes: noticias y cartelera digital, PQRS, reportes de la comunidad, reserva de zonas comunes, directorio de propietarios y acuerdos.',
-    precioMensual: 130000,
+    precioMensual: 59000,
     moneda: 'COP',
     descuentoAnual: 0.1,
     modulos: MODULOS_BASICO,
@@ -83,7 +83,7 @@ const PLANES_BASE = [
     nombre: 'Portería y accesos',
     descripcion:
       'Todo lo del plan Básico más control de acceso para vigilantes, registro de invitados y eventos/asambleas del conjunto.',
-    precioMensual: 200000,
+    precioMensual: 99000,
     moneda: 'COP',
     descuentoAnual: 0.1,
     modulos: MODULOS_MEDIO,
@@ -97,7 +97,7 @@ const PLANES_BASE = [
     nombre: 'Premium',
     descripcion:
       'Todo lo anterior más gestión de pagos y recaudo, gastos e ingresos, carga masiva, finanzas y reportes de cartera, y administración de roles.',
-    precioMensual: 360000,
+    precioMensual: 149000,
     moneda: 'COP',
     descuentoAnual: 0.1,
     modulos: MODULOS_PREMIUM,

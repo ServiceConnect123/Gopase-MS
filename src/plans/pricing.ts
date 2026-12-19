@@ -33,20 +33,21 @@ export const UNIDADES_MAX = 10000;
 
 /** Tabla de precios por defecto de los planes base (COP/mes). */
 export const RANGOS_DEFAULT: Record<string, RangoPrecio[]> = {
+  // Precios de lanzamiento (dic 2026, + IVA): compiten con las apps básicas.
   basico: [
-    { hasta: 50, precioMensual: 99000 },
-    { hasta: 150, precioMensual: 130000 },
-    { hasta: 300, precioMensual: 180000 },
+    { hasta: 50, precioMensual: 39000 },
+    { hasta: 150, precioMensual: 59000 },
+    { hasta: 300, precioMensual: 89000 },
   ],
   medio: [
-    { hasta: 50, precioMensual: 150000 },
-    { hasta: 150, precioMensual: 200000 },
-    { hasta: 300, precioMensual: 280000 },
+    { hasta: 50, precioMensual: 69000 },
+    { hasta: 150, precioMensual: 99000 },
+    { hasta: 300, precioMensual: 149000 },
   ],
   premium: [
-    { hasta: 50, precioMensual: 199000 },
-    { hasta: 150, precioMensual: 360000 },
-    { hasta: 300, precioMensual: 500000 },
+    { hasta: 50, precioMensual: 99000 },
+    { hasta: 150, precioMensual: 149000 },
+    { hasta: 300, precioMensual: 229000 },
   ],
 };
 
