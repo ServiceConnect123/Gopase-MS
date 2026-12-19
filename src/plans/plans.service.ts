@@ -108,6 +108,9 @@ const PLANES_BASE = [
   },
 ];
 
+/** Nombres anteriores de los planes base, que se reemplazan por el actual. */
+const NOMBRES_VIEJOS: Record<string, string[]> = { medio: ['Portería y Citofonía'] };
+
 @Injectable()
 export class PlansService {
   private readonly logger = new Logger(PlansService.name);
@@ -203,6 +206,21 @@ export class PlansService {
           await ref.child(key).update({ rangos: base.rangos, _fbWrite: true });
         } catch (e: any) {
           this.logger.warn(`[plans] no se pudieron agregar rangos a '${base.id}': ${e?.message}`);
+        }
+      } else {
+        // Ajustes de datos ya guardados: nombre viejo del plan medio y precio de
+        // referencia (el del segundo rango) desalineado con la tabla de rangos.
+        const prev = existentes[key];
+        const patch: Record<string, any> = {};
+        if (NOMBRES_VIEJOS[base.id]?.includes(String(prev.nombre ?? '').trim())) patch.nombre = base.nombre;
+        const ref2 = normRangos(prev.rangos)[1]?.precioMensual;
+        if (ref2 && Number(prev.precioMensual) !== ref2) patch.precioMensual = ref2;
+        if (Object.keys(patch).length) {
+          try {
+            await ref.child(key).update({ ...patch, _fbWrite: true });
+          } catch (e: any) {
+            this.logger.warn(`[plans] no se pudo ajustar '${base.id}': ${e?.message}`);
+          }
         }
       }
     }
