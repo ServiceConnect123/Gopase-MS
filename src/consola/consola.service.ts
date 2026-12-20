@@ -7,6 +7,7 @@ import { fechaBucket } from '../whatsapp/sent-message.store';
 import { diaColombia } from '../whatsapp/envio-limites.rules';
 import { WSP_SESSION_ROOT, safeNodeKey } from '../whatsapp/firebase-auth-state';
 import { estadoRecepcion } from '../whatsapp/eventos-global.rules';
+import { BANDEJA_ROOT, normalizarMensajes } from '../whatsapp/bandeja-global.rules';
 import { contactoAdministracion, MAX_HISTORIAL, msDeDiaEntre, PAUSA_HUMANO_MS, rolDe, Turno } from '../agente/agente.rules';
 import { ActivityLogger } from '../activity-audit/core/activity-logger';
 import { SessionTracker } from '../activity-audit/core/session-tracker';
@@ -18,7 +19,11 @@ import {
   alertasConjunto,
   armarAlertas,
   buscarConjunto,
+  casosAbiertosPorChat,
+  chatConsola,
   chatKey,
+  claveChatValida,
+  listarChats,
   entregasPublicas,
   estadoPlan,
   estadoWhatsappConjunto,
@@ -340,7 +345,7 @@ export class ConsolaService {
       return { ok: false, motivo: 'Este caso no guardó el teléfono y el chat es @lid: el mensaje no llegaría. Responde desde el teléfono de GoPase.' };
     }
     if (!this.whatsapp.saludGlobal().conectado) return { ok: false, motivo: 'El WhatsApp global no está conectado.' };
-    const enviado = await this.whatsapp.responderGlobal(chat, v.texto, telefono || undefined).catch(() => false);
+    const enviado = await this.whatsapp.responderGlobal(chat, v.texto, telefono || undefined, { autor: 'h', por: quien }).catch(() => false);
     if (!enviado) return { ok: false, motivo: 'No se pudo enviar el mensaje por el WhatsApp global.' };
 
     const ck = chatKey(chat);
@@ -366,6 +371,109 @@ export class ConsolaService {
       .ref(`${AGENTE}/casos/${id}`)
       .update({ estado: 'devuelto', devueltoEn: new Date().toISOString(), devueltoPor: quien });
     return { ok: true };
+  }
+
+  // -------------------------------------------------------------------------
+  // Bandeja de chats del WhatsApp global
+  // -------------------------------------------------------------------------
+
+  /** ¿El agente responde? (ajuste de la consola y variable AGENTE_GOPASE). */
+  private async agenteResponde(): Promise<boolean> {
+    if (String(process.env.AGENTE_GOPASE || '').toLowerCase() === 'off') return false;
+    return (await this.ajustes()).agenteActivo;
+  }
+
+  private async contextoChats() {
+    const [usuarios, pausas, casos, agenteActivo] = await Promise.all([
+      this.firebase.liveValues<any>('mirror/usuarios').catch(() => [] as any[]),
+      this.val<Record<string, unknown>>(`${AGENTE}/pausas`).catch(() => null),
+      this.db().ref(`${AGENTE}/casos`).orderByKey().limitToLast(MAX_CASOS).get().then((x) => x.val()).catch(() => null),
+      this.agenteResponde(),
+    ]);
+    return { usuarios: usuarios || [], pausas, casos, abiertos: casosAbiertosPorChat(casos), agenteActivo };
+  }
+
+  async chats() {
+    if (!this.firebase.isEnabled()) return [];
+    const [metas, ctx] = await Promise.all([this.val<Record<string, any>>(`${BANDEJA_ROOT}/meta`), this.contextoChats()]);
+    return listarChats(metas, ctx);
+  }
+
+  private async metaChat(id: string): Promise<any> {
+    this.exigirFirebase();
+    if (!claveChatValida(id)) throw new NotFoundException('Chat no encontrado.');
+    const meta = await this.val(`${BANDEJA_ROOT}/meta/${id}`);
+    if (!meta || typeof meta !== 'object' || !(meta as any).jid) throw new NotFoundException('Chat no encontrado.');
+    return meta;
+  }
+
+  /** Un chat con sus mensajes. Si la bandeja aún no tiene mensajes, se muestra el historial del agente. */
+  async chat(id: string) {
+    const meta = await this.metaChat(id);
+    const [msgs, turnos, ctx] = await Promise.all([
+      this.val(`${BANDEJA_ROOT}/msgs/${id}`),
+      this.val(`${AGENTE}/chats/${id}`),
+      this.contextoChats(),
+    ]);
+    let mensajes = normalizarMensajes(msgs);
+    if (!mensajes.length) mensajes = normalizarMensajes(turnos);
+    return { ...chatConsola(id, meta, ctx), mensajes };
+  }
+
+  /** Responde desde la consola: pausa el agente en ese chat y cierra sus casos abiertos. */
+  async responderChat(id: string, body: any, quien: string): Promise<{ ok: boolean; motivo?: string }> {
+    const v = validarRespuesta(body?.texto);
+    if (!v.ok) throw new BadRequestException(v.motivo);
+    const meta = await this.metaChat(id);
+    const jid = String(meta.jid);
+    const telefono = String(meta.telefono || '').replace(/\D/g, '') || telefonoDeChat(jid);
+    if (jid.endsWith('@lid') && telefono.length < 10) {
+      return { ok: false, motivo: 'Este chat no tiene el teléfono y el mensaje no llegaría. Responde desde el teléfono de GoPase.' };
+    }
+    if (!this.whatsapp.saludGlobal().conectado) return { ok: false, motivo: 'El WhatsApp global no está conectado.' };
+    const enviado = await this.whatsapp.responderGlobal(jid, v.texto, telefono || undefined, { autor: 'h', por: quien }).catch(() => false);
+    if (!enviado) return { ok: false, motivo: 'No se pudo enviar el mensaje por el WhatsApp global.' };
+
+    const ahora = Date.now();
+    await this.agregarTurno(id, { r: 'h', t: v.texto, ts: ahora });
+    await this.pausarChat(id, ahora);
+    await this.cerrarCasosDelChat(id, { estado: 'respondido', respondidoEn: new Date(ahora).toISOString(), respondidoPor: quien });
+    return { ok: true };
+  }
+
+  /** «Tomar el chat»: el agente deja de responder ahí por PAUSA_HUMANO_MS. */
+  async tomarChat(id: string): Promise<{ ok: true; pausadoHasta: number }> {
+    await this.metaChat(id);
+    const hasta = await this.pausarChat(id, Date.now());
+    return { ok: true, pausadoHasta: hasta };
+  }
+
+  /** «Devolver al agente»: quita la pausa y marca los casos abiertos como devueltos. */
+  async devolverChat(id: string, quien: string): Promise<{ ok: true }> {
+    await this.metaChat(id);
+    await this.db().ref(`${AGENTE}/pausas/${id}`).remove();
+    await this.cerrarCasosDelChat(id, { estado: 'devuelto', devueltoEn: new Date().toISOString(), devueltoPor: quien });
+    return { ok: true };
+  }
+
+  private async pausarChat(id: string, ahora: number): Promise<number> {
+    const hasta = ahora + PAUSA_HUMANO_MS;
+    await this.db()
+      .ref(`${AGENTE}/pausas/${id}`)
+      .transaction((p: any) => Math.max(Number(p) || 0, hasta))
+      .catch(() => undefined);
+    return hasta;
+  }
+
+  private async cerrarCasosDelChat(id: string, cambios: Record<string, string>): Promise<void> {
+    const casos = await this.db().ref(`${AGENTE}/casos`).orderByKey().limitToLast(MAX_CASOS).get().then((x) => x.val()).catch(() => null);
+    const updates: Record<string, unknown> = {};
+    for (const [cid, c] of Object.entries<any>(casos || {})) {
+      const e = String(c?.estado || '');
+      if (e === 'respondido' || e === 'devuelto' || chatKey(c?.chat) !== id) continue;
+      for (const [k, v] of Object.entries(cambios)) updates[`${cid}/${k}`] = v;
+    }
+    if (Object.keys(updates).length) await this.db().ref(`${AGENTE}/casos`).update(updates).catch(() => undefined);
   }
 
   private async agregarTurno(ck: string, turno: Turno): Promise<void> {
