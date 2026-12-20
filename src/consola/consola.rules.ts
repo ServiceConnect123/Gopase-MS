@@ -10,7 +10,8 @@
  * - Nunca se devuelven teléfonos completos de residentes: solo los últimos 4 dígitos.
  */
 import { cobroDeConjunto, baseDeCobro } from '../billing/subscription-dates';
-import { msDeDiaEntre } from '../agente/agente.rules';
+import { msDeDiaEntre, usuarioPorTelefono } from '../agente/agente.rules';
+import { Atiende, AutorBandeja, MAX_CHATS_LISTA, quienAtiende } from '../whatsapp/bandeja-global.rules';
 
 const norm = (s: unknown) => String(s ?? '').trim().toLowerCase();
 
@@ -491,4 +492,83 @@ export function ingresoActivo(ing: { ts?: string; salioEn?: string | null }, exp
   if (ing?.salioEn) return false;
   const t = Date.parse(String(ing?.ts || ''));
   return Number.isFinite(t) && ahora - t < expiraMin * 60_000;
+}
+
+// ---------------------------------------------------------------------------
+// Bandeja de chats del WhatsApp global
+// ---------------------------------------------------------------------------
+
+export interface ChatConsola {
+  id: string;
+  nombre: string;
+  telefono4: string | null;
+  usuario: string;
+  conjunto: string;
+  rol: string;
+  ultimoTs: number;
+  ultimo: string;
+  ultimoAutor: AutorBandeja;
+  atiende: Atiende;
+  pausadoHasta: number | null;
+  /** Casos abiertos del chat (pasados a una persona y sin responder). */
+  casosAbiertos: number;
+}
+
+/** Claves de chat con casos abiertos y cuántos tiene cada uno. */
+export function casosAbiertosPorChat(casos: Record<string, any> | null): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const v of Object.values(casos || {})) {
+    if (!v || typeof v !== 'object') continue;
+    const e = String((v as any).estado || '');
+    if (e === 'respondido' || e === 'devuelto') continue;
+    const ck = chatKey((v as any).chat);
+    if (ck) out.set(ck, (out.get(ck) || 0) + 1);
+  }
+  return out;
+}
+
+/** Estado de un chat de la bandeja (resumen + quién atiende). */
+export function chatConsola(
+  id: string,
+  meta: any,
+  ctx: { usuarios: any[]; pausas: Record<string, unknown> | null; abiertos: Map<string, number>; agenteActivo: boolean; ahora?: number },
+): ChatConsola {
+  const ahora = ctx.ahora ?? Date.now();
+  const m = meta && typeof meta === 'object' ? meta : {};
+  const telefono = String(m.telefono || '') || telefonoDeChat(m.jid);
+  const u: any = usuarioPorTelefono(ctx.usuarios || [], telefono);
+  const pausa = Number(ctx.pausas?.[id] || 0);
+  const casos = ctx.abiertos.get(id) || 0;
+  return {
+    id,
+    nombre: String(u?.nombre || m.nombre || '').trim() || 'Sin nombre',
+    telefono4: enmascararTelefono(telefono),
+    usuario: String(u?.usuario || ''),
+    conjunto: String(u?.conjunto || ''),
+    rol: String(u?._rol || ''),
+    ultimoTs: Number(m.ultimoTs) || 0,
+    ultimo: String(m.ultimo || ''),
+    ultimoAutor: (['u', 'a', 'h', 's'].includes(m.ultimoAutor) ? m.ultimoAutor : 'u') as AutorBandeja,
+    atiende: quienAtiende({ registrado: !!u && u._rol !== 'superadmin', casoAbierto: casos > 0, pausaHasta: pausa, agenteActivo: ctx.agenteActivo, ahora }),
+    pausadoHasta: pausa > ahora ? pausa : null,
+    casosAbiertos: casos,
+  };
+}
+
+/** Lista de chats, el de actividad más reciente primero. */
+export function listarChats(
+  metas: Record<string, any> | null,
+  ctx: { usuarios: any[]; pausas: Record<string, unknown> | null; abiertos: Map<string, number>; agenteActivo: boolean; ahora?: number },
+  max = MAX_CHATS_LISTA,
+): ChatConsola[] {
+  return Object.entries(metas || {})
+    .filter(([, v]) => v && typeof v === 'object')
+    .map(([id, v]) => chatConsola(id, v, ctx))
+    .sort((a, b) => b.ultimoTs - a.ultimoTs)
+    .slice(0, max);
+}
+
+/** Clave de chat válida para RTDB (la que devuelve la lista). */
+export function claveChatValida(id: unknown): boolean {
+  return /^[^.#$/\[\]]{3,128}$/.test(String(id ?? ''));
 }

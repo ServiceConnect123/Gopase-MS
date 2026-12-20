@@ -64,6 +64,40 @@ export class ConsolaController {
   }
 
   @ApiOperation({
+    summary: 'Chats del WhatsApp global',
+    description: 'Todos los chats privados del número global (los más recientes primero), con quién los atiende: agente, persona, esperando a una persona, agente apagado o sin agente.',
+  })
+  @Get('chats')
+  chats() {
+    return this.consola.chats();
+  }
+
+  @ApiOperation({ summary: 'Un chat del WhatsApp global con sus mensajes (u = quien escribe, a = agente, h = persona de GoPase, s = automático)' })
+  @Get('chats/:id')
+  chat(@Param('id') id: string) {
+    return this.consola.chat(id);
+  }
+
+  @ApiOperation({ summary: 'Responde un chat desde la consola', description: 'Pausa el agente en ese chat y marca sus casos abiertos como respondidos.' })
+  @ApiBody({ schema: { type: 'object', properties: { texto: { type: 'string', maxLength: 2000 } }, required: ['texto'] } })
+  @Post('chats/:id/responder')
+  responderChat(@Param('id') id: string, @Body() body: any, @Req() req: any) {
+    return this.consola.responderChat(id, body, quien(req));
+  }
+
+  @ApiOperation({ summary: 'Toma el chat: el agente deja de responder ahí por 24 h' })
+  @Post('chats/:id/tomar')
+  tomarChat(@Param('id') id: string) {
+    return this.consola.tomarChat(id);
+  }
+
+  @ApiOperation({ summary: 'Devuelve el chat al agente (quita la pausa y cierra los casos abiertos)' })
+  @Post('chats/:id/devolver')
+  devolverChat(@Param('id') id: string, @Req() req: any) {
+    return this.consola.devolverChat(id, quien(req));
+  }
+
+  @ApiOperation({
     summary: 'Registra que el superadmin entra como administrador a un conjunto',
     description: 'Queda en la auditoría del conjunto y en RTDB consola/ingresos. Con el ajuste pedirMotivo, el motivo es obligatorio.',
   })

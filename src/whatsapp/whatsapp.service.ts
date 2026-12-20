@@ -20,6 +20,7 @@ import * as QRCode from 'qrcode';
 import pino from 'pino';
 import NodeCache from 'node-cache';
 import { FirebaseService } from '../firebase/firebase.service';
+import { AutorBandeja, BANDEJA_ROOT, MensajeBandeja, agregarMensajes, claveChat, metaTras } from './bandeja-global.rules';
 import {
   clearFirebaseSession,
   safeNodeKey,
@@ -1453,9 +1454,25 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
    * número (`@s.whatsapp.net`): enviar al LID sin sesión Signal hacia él no da
    * error, pero el mensaje nunca llega (el agente "respondía" y nadie lo veía).
    */
-  async responderGlobal(jid: string, texto: string, telefono?: string, opts: { humano?: boolean } = {}): Promise<boolean> {
+  /**
+   * Responde por el número global. `autor` queda en la bandeja de la consola:
+   * por defecto 'a' (agente) si va con ritmo humano y 's' (automático) si no.
+   */
+  async responderGlobal(
+    jid: string,
+    texto: string,
+    telefono?: string,
+    opts: { humano?: boolean; autor?: AutorBandeja; por?: string } = {},
+  ): Promise<boolean> {
+    const autor: AutorBandeja = opts.autor ?? (opts.humano ? 'a' : 's');
+    const anotar = (t: string) =>
+      this.registrarBandeja(jid, telefono || '', '', { r: autor, t, ts: Date.now(), ...(autor === 'h' && opts.por ? { por: opts.por } : {}) });
     const destino = this.destinoGlobal(jid, telefono);
-    if (!opts.humano) return this.responder('', destino, texto);
+    if (!opts.humano) {
+      const ok = await this.responder('', destino, texto);
+      if (ok) anotar(texto);
+      return ok;
+    }
 
     // Como una persona: "escribiendo…" el tiempo que tomaría escribirlo (ya
     // cuenta lo que tardó la IA) y las respuestas largas en varias burbujas.
@@ -1476,7 +1493,22 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
       }
     }
     this.dejarDeEscribir(jid, telefono);
+    if (enviados > 0) anotar(partes.slice(0, enviados).join('\n\n'));
     return enviados > 0;
+  }
+
+  /**
+   * Guarda un mensaje del número global en la bandeja de la consola
+   * (BANDEJA_ROOT). No bloquea ni falla: si Firebase no responde, solo se avisa.
+   */
+  private registrarBandeja(jid: string, telefono: string, nombre: string, m: MensajeBandeja): void {
+    if (!jid || !this.firebase?.isEnabled?.()) return;
+    const ck = claveChat(jid);
+    const db = this.firebase.db();
+    Promise.all([
+      db.ref(`${BANDEJA_ROOT}/msgs/${ck}`).transaction((v: any) => agregarMensajes(v, [m])),
+      db.ref(`${BANDEJA_ROOT}/meta/${ck}`).transaction((v: any) => metaTras(v, jid, telefono, nombre, m)),
+    ]).catch((e) => this.logger.warn(`[bandeja] No se pudo guardar el mensaje: ${e?.message}`));
   }
 
   /** Chat al que se responde: si llegó como @lid y se conoce el teléfono, el del número. */
@@ -1576,7 +1608,10 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
       this.porLeer.set(chatJid, lista);
       if (this.porLeer.size > 500) this.porLeer.delete(this.porLeer.keys().next().value as string);
     }
-    await this.manejadorAgente!({ chatJid, telefono, texto: texto || '', tieneImagen, nombre: String(msg.pushName || '') });
+    const nombre = String(msg.pushName || '');
+    // Bandeja de la consola: se guarda todo lo que llega, responda o no el agente.
+    this.registrarBandeja(chatJid, telefono, nombre, { r: 'u', t: texto || '', ts: Date.now(), ...(tieneImagen ? { img: true as const } : {}) });
+    await this.manejadorAgente!({ chatJid, telefono, texto: texto || '', tieneImagen, nombre });
   }
 
   /** Mensajes sin #pago que parecen un pago (para la inducción del formato). */
