@@ -1,8 +1,18 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import * as storage from './supabase-storage';
 
 /**
- * Sube y elimina comprobantes en Google Drive REENVIANDO la operación al Google
+ * Sube y elimina imágenes y comprobantes.
+ *
+ * Destino:
+ *   - Supabase Storage si están SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY
+ *     (ver supabase-storage.ts). Es el destino nuevo.
+ *   - Si no, Google Drive vía Apps Script (SCRIPT_URL), como antes.
+ * Los archivos viejos siguen en Drive: deleteImage reconoce de dónde es cada
+ * URL y la borra en su sitio.
+ *
+ * (Comportamiento anterior) Sube y elimina comprobantes en Google Drive REENVIANDO la operación al Google
  * Apps Script (mismo mecanismo que usaba el frontend). El Apps Script sube el
  * archivo con DriveApp como dueño del script, que SÍ tiene cuota de Drive (a
  * diferencia de una service account, que no tiene cuota propia).
@@ -24,13 +34,45 @@ export class DriveService {
   private readonly logger = new Logger(DriveService.name);
   private readonly scriptUrl: string;
   private readonly timeoutMs: number;
+  private readonly supabase: storage.SupabaseStorageConfig | null;
+  /** Inyectable en pruebas. */
+  fetchFn: storage.FetchLike = (input, init) => fetch(input, init) as any;
 
   constructor(private readonly config: ConfigService) {
     this.scriptUrl = this.config.get<string>('SCRIPT_URL', '');
     // Subir comprobantes puede tardar (imagen + cold start de Apps Script).
     this.timeoutMs = Number(this.config.get<string>('DRIVE_TIMEOUT_MS', '45000'));
-    if (!this.scriptUrl) {
-      this.logger.warn('SCRIPT_URL no configurada: la subida de comprobantes a Drive quedará deshabilitada.');
+    this.supabase = storage.configDesdeEnv((k) => this.config.get<string>(k));
+    if (this.supabase) {
+      this.logger.log(`Imágenes y comprobantes en Supabase Storage (bucket ${this.supabase.bucket}).`);
+    } else if (!this.scriptUrl) {
+      this.logger.warn('Sin SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY ni SCRIPT_URL: la subida de comprobantes quedará deshabilitada.');
+    }
+  }
+
+  /** Host de Supabase Storage, para aceptar sus imágenes en otros módulos (WhatsApp). */
+  hostSupabase(): string | null {
+    return storage.hostDe(this.supabase);
+  }
+
+  private async subirASupabase(
+    base64: string,
+    fileName: string,
+    mimeType: string,
+    carpeta: string,
+  ): Promise<{ success: boolean; fileUrl?: string; directLink?: string; message?: string }> {
+    const cfg = this.supabase!;
+    if (!storage.MIME_PERMITIDOS.includes(mimeType)) return { success: false, message: `Tipo de archivo no permitido (${mimeType}).` };
+    const datos = Buffer.from(base64, 'base64');
+    if (!datos.length) return { success: false, message: 'Imagen vacía.' };
+    if (datos.length > storage.MAX_BYTES) return { success: false, message: 'El archivo supera 10 MB.' };
+    try {
+      const ruta = storage.rutaObjeto(fileName, mimeType, carpeta);
+      const url = await storage.subir(cfg, this.fetchFn, datos, ruta, mimeType);
+      return { success: true, fileUrl: url, directLink: url };
+    } catch (err: any) {
+      this.logger.error(`uploadImage (Supabase) falló: ${err?.message}`);
+      return { success: false, message: 'No se pudo guardar el archivo.' };
     }
   }
 
@@ -101,11 +143,15 @@ export class DriveService {
     mimeType = 'image/jpeg',
     folderName?: string,
   ): Promise<{ success: boolean; fileUrl?: string; directLink?: string; message?: string }> {
-    if (!this.scriptUrl) return { success: false, message: 'Drive no configurado en el backend (SCRIPT_URL).' };
     if (!base64Image) return { success: false, message: 'Imagen vacía.' };
 
     // Aceptar tanto base64 puro como data URL (el script espera base64 puro).
     const clean = base64Image.includes(',') ? base64Image.split(',').pop()! : base64Image;
+
+    if (this.supabase) {
+      return this.subirASupabase(clean, fileName || `comprobante_${Date.now()}.jpg`, mimeType, folderName || folderId || '');
+    }
+    if (!this.scriptUrl) return { success: false, message: 'Drive no configurado en el backend (SCRIPT_URL).' };
 
     try {
       const data = await this.postToScript<any>({
@@ -131,6 +177,17 @@ export class DriveService {
   /** Elimina un comprobante de Drive por URL o fileId, vía Apps Script. */
   async deleteImage(fileUrlOrId: string): Promise<{ success: boolean; message?: string }> {
     if (!fileUrlOrId) return { success: true, message: 'Sin comprobante que eliminar' };
+    const ruta = this.supabase ? storage.rutaDesdeUrl(this.supabase, fileUrlOrId) : null;
+    if (ruta) {
+      try {
+        await storage.borrar(this.supabase!, this.fetchFn, ruta);
+        return { success: true, message: 'Archivo eliminado' };
+      } catch (err: any) {
+        this.logger.error(`deleteImage (Supabase) falló: ${err?.message}`);
+        return { success: false, message: 'No se pudo eliminar el archivo.' };
+      }
+    }
+    // URL de Drive (archivos subidos antes del cambio): se borra vía Apps Script.
     if (!this.scriptUrl) return { success: false, message: 'Drive no configurado en el backend (SCRIPT_URL).' };
     try {
       const data = await this.postToScript<any>({ action: 'deleteImage', fileUrl: fileUrlOrId });

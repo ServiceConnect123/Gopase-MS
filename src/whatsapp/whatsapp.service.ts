@@ -1,3 +1,4 @@
+import { configDesdeEnv, hostDe } from '../drive/supabase-storage';
 import {
   Injectable,
   Logger,
@@ -2354,7 +2355,7 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
     return `${digits}@s.whatsapp.net`;
   }
 
-  /** Hosts desde los que se aceptan imágenes (comprobantes y noticias en Google Drive). */
+  /** Hosts desde los que se aceptan imágenes (comprobantes y noticias en Google Drive; Supabase se agrega según SUPABASE_URL). */
   private static readonly IMAGE_HOSTS = [
     'drive.google.com',
     'docs.google.com',
@@ -2367,7 +2368,10 @@ export class WhatsappService implements OnModuleInit, OnModuleDestroy {
   private isAllowedImageUrl(u: URL): boolean {
     if (u.protocol !== 'https:') return false;
     const host = u.hostname.toLowerCase();
+    // Imágenes en Supabase Storage (destino nuevo de comprobantes y avisos).
+    const supabase = hostDe(configDesdeEnv((k) => process.env[k]));
     return (
+      (supabase !== null && host === supabase) ||
       WhatsappService.IMAGE_HOSTS.includes(host) ||
       WhatsappService.IMAGE_HOST_SUFFIXES.some((suf) => host.endsWith(suf))
     );
