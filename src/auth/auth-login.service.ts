@@ -233,6 +233,28 @@ export class AuthLoginService {
     }
   }
 
+  /**
+   * Comprueba que `password` sea la contraseña actual de `uid` (OBS-44). Usa el
+   * correo con el que la cuenta está en Auth (sintético o real).
+   */
+  async verificarClaveActual(uid: string, password: string): Promise<{ ok: boolean; message?: string }> {
+    if (!password) return { ok: false, message: 'Escribe tu contraseña actual.' };
+    if (!this.firebase.isEnabled() || !this.webApiKey) {
+      return { ok: false, message: 'Servicio de autenticación no disponible.' };
+    }
+    let email = '';
+    try {
+      email = (await this.firebase.auth().getUser(uid)).email || '';
+    } catch {
+      email = '';
+    }
+    if (!email) email = this.usernameToEmail(uid);
+    const r = await this.signIn(email, password);
+    if (r.error) return { ok: false, message: 'Error de conexión con el servicio de autenticación.' };
+    if (r.uid && r.uid === uid) return { ok: true };
+    return { ok: false, message: 'La contraseña actual no es correcta.' };
+  }
+
   /** signInWithPassword. uid si entra; code si Firebase lo rechaza; error si falla la red. */
   private async signIn(email: string, password: string): Promise<{ uid?: string; code?: string; error?: string }> {
     try {
