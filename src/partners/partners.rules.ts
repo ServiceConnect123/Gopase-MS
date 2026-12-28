@@ -253,6 +253,7 @@ export interface Prospecto {
   partnerId: string;
   nombre: string;
   ciudad: string;
+  direccion?: string;
   unidades: number;
   contacto: string;
   telefono: string;
@@ -263,45 +264,120 @@ export interface Prospecto {
   venceEl: string;
   /** Conjunto en el que se convirtió. */
   conjuntoId?: string;
+  /** Mismo nombre y ciudad que otro, con distinta dirección: decide el superAdmin. */
+  revisar?: boolean;
+  /** Con cuál se confunde (solo lo ve el superAdmin). */
+  revisarCon?: string;
+  /** El superAdmin dijo que es el mismo: no reserva. */
+  descartado?: boolean;
 }
 
-export const reservado = (p: Prospecto, ahora: Date) => !p.conjuntoId && p.venceEl >= diaCO(ahora);
+export const reservado = (p: Prospecto, ahora: Date) => !p.conjuntoId && !p.descartado && p.venceEl >= diaCO(ahora);
 
-/** Reserva vigente para ese nombre (la más antigua gana). */
-export function reservaDe(prospectos: Prospecto[], nombre: string, ahora: Date): Prospecto | null {
-  const n = normNombre(nombre);
-  return (
-    prospectos
-      .filter((p) => normNombre(p.nombre) === n && reservado(p, ahora))
-      .sort((a, b) => a.creadoEn.localeCompare(b.creadoEn))[0] || null
-  );
+export type EstadoProspecto = 'registrado' | 'descartado' | 'vencido' | 'por_revisar' | 'reservado';
+export function estadoProspecto(p: Prospecto, ahora: Date): EstadoProspecto {
+  if (p.conjuntoId) return 'registrado';
+  if (p.descartado) return 'descartado';
+  if (!reservado(p, ahora)) return 'vencido';
+  return p.revisar ? 'por_revisar' : 'reservado';
+}
+
+// ------------------------------------------------- ¿es el mismo conjunto?
+
+/** «Bogotá, Bogotá D.C.» y «Bogota D.C.» son la misma ciudad. */
+export const normCiudad = (raw: unknown) => normNombre(String(raw ?? '').split(',')[0]).replace(/ d ?c$/, '');
+
+/**
+ * Ciudad y dirección de un conjunto. Los registrados antes guardaban la ciudad
+ * en `direccion`: si tiene la forma «Municipio, Departamento», es la ciudad.
+ */
+export function ubicacionDe(c: any): { ciudad: string; direccion: string } {
+  const dir = limpiar(c?.direccion, 150);
+  const ciudad = limpiar(c?.ciudad, 80);
+  if (ciudad) return { ciudad, direccion: normCiudad(dir) === normCiudad(ciudad) ? '' : dir };
+  return /^[^\d,#]+,[^\d,#]+$/.test(dir) ? { ciudad: dir, direccion: '' } : { ciudad: '', direccion: dir };
+}
+
+const VIAS: Record<string, string> = {
+  calle: 'cl', cll: 'cl', cl: 'cl', carrera: 'cr', cra: 'cr', kra: 'cr', carr: 'cr', cr: 'cr', kr: 'cr', diagonal: 'dg', diag: 'dg', dg: 'dg',
+  transversal: 'tv', transv: 'tv', trans: 'tv', tv: 'tv', avenida: 'av', av: 'av',
+};
+/** «Calle 84 # 50-20» y «Cl 84 No. 50 - 20, barrio Norte» → la misma clave. */
+function claveDireccion(raw: unknown): string {
+  const t = normNombre(raw).split(' ').filter((x) => x && !['n', 'no', 'nro', 'num', 'numero'].includes(x)).map((x) => VIAS[x] || x).join(' ')
+    .replace(/(\d) ([a-z])(?= |$)/g, '$1$2');
+  const nums = t.match(/\d+[a-z]?/g) || [];
+  const via = t.match(/\b(cl|cr|dg|tv|av)\b/)?.[0] || '';
+  return nums.length >= 3 ? `${via} ${nums.slice(0, 3).join(' ')}` : t;
+}
+/** true solo si se conocen las dos y no coinciden. */
+export function otraDireccion(a: unknown, b: unknown): boolean {
+  const x = claveDireccion(a);
+  const y = claveDireccion(b);
+  return !!x && !!y && x !== y;
+}
+
+export interface Lugar { nombre: string; ciudad?: string; direccion?: string }
+/** Mismo nombre (con o sin la ciudad al final) y misma ciudad. Sin ciudad conocida cuenta como la misma. */
+export function mismoLugar(a: Lugar, b: Lugar): boolean {
+  const ca = normCiudad(a.ciudad);
+  const cb = normCiudad(b.ciudad);
+  if (ca && cb && ca !== cb) return false;
+  const ciudad = ca || cb;
+  const base = (n: string) => {
+    const x = normNombre(n);
+    return ciudad && x.endsWith(` ${ciudad}`) ? x.slice(0, -ciudad.length - 1) : x;
+  };
+  return base(a.nombre) === base(b.nombre);
+}
+
+/** Reservas vigentes de ese conjunto, de la más antigua a la más nueva. */
+export function reservasDe(prospectos: Prospecto[], d: Lugar, ahora: Date): Prospecto[] {
+  return prospectos
+    .filter((p) => reservado(p, ahora) && mismoLugar(p, d))
+    .sort((a, b) => a.creadoEn.localeCompare(b.creadoEn));
 }
 
 /**
  * A qué partner queda un conjunto nuevo: manda la reserva vigente; si no hay, el
  * enlace con el que se registró. Un partner pausado no recibe conjuntos nuevos.
+ * Si la dirección no coincide con la reservada, o hay varias reservas y ninguna
+ * coincide, queda por revisar (motivo «duplicado»).
  */
-export function partnerParaConjunto(d: {
-  nombre: string; codigo?: string; email?: string; telefono?: string;
-  partners: any[]; prospectos: Prospecto[]; ahora: Date;
-}): { partner: any; origen: 'prospecto' | 'enlace'; prospecto: Prospecto | null; conflicto: boolean } | null {
-  const activo = (p: any) => !!p && p.estado !== 'pausado';
-  const reserva = reservaDe(d.prospectos, d.nombre, d.ahora);
-  const porReserva = reserva ? d.partners.find((p) => p.id === reserva.partnerId) : null;
+export function partnerParaConjunto(d: Lugar & {
+  codigo?: string; email?: string; telefono?: string; partners: any[]; prospectos: Prospecto[]; ahora: Date;
+}): { partner: any; origen: 'prospecto' | 'enlace'; prospecto: Prospecto | null; motivo: '' | 'administra' | 'duplicado' } | null {
+  const perfilDe = (id?: string) => d.partners.find((p) => p.id === id && p.estado !== 'pausado') || null;
   const codigo = norm(d.codigo);
-  const porCodigo = codigo ? d.partners.find((p) => norm(p.codigo) === codigo) : null;
-  const partner = activo(porReserva) ? porReserva : activo(porCodigo) ? porCodigo : null;
+  const porCodigo = codigo ? d.partners.find((p) => norm(p.codigo) === codigo && p.estado !== 'pausado') || null : null;
+
+  const candidatas = reservasDe(d.prospectos, d, d.ahora).filter((p) => perfilDe(p.partnerId));
+  const conDireccion = (p: Prospecto) => !!claveDireccion(p.direccion) && !!claveDireccion(d.direccion);
+  const exacta = candidatas.find((p) => conDireccion(p) && !otraDireccion(p.direccion, d.direccion));
+  const posible = candidatas.find((p) => !otraDireccion(p.direccion, d.direccion));
+  let reserva = exacta || posible || null;
+  let duda = false;
+  if (!reserva && candidatas.length) {
+    // Mismo nombre y ciudad, otra dirección: si lo trajo un enlace, manda el enlace.
+    const delCodigo = porCodigo ? candidatas.find((p) => p.partnerId === porCodigo.id) : null;
+    reserva = porCodigo ? delCodigo || null : candidatas[0];
+    duda = !delCodigo;
+  } else if (reserva && !exacta) {
+    duda = new Set(candidatas.map((p) => p.partnerId)).size > 1;
+  }
+  if (reserva?.revisar) duda = true;
+
+  const partner = reserva ? perfilDe(reserva.partnerId) : porCodigo;
   if (!partner) return null;
-  const deReserva = partner === porReserva;
   const tel = (s: unknown) => String(s ?? '').replace(/\D/g, '').slice(-10);
   const mismaPersona =
     (!!norm(d.email) && norm(d.email) === norm(partner.email)) ||
     (tel(d.telefono).length === 10 && tel(d.telefono) === tel(partner.telefono));
   return {
     partner,
-    origen: deReserva ? 'prospecto' : 'enlace',
-    prospecto: deReserva ? reserva : null,
-    conflicto: mismaPersona || (deReserva && reserva!.conflicto),
+    origen: reserva ? 'prospecto' : 'enlace',
+    prospecto: reserva,
+    motivo: mismaPersona || reserva?.conflicto ? 'administra' : duda ? 'duplicado' : '',
   };
 }
 

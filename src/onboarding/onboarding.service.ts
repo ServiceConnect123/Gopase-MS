@@ -5,6 +5,7 @@ import { FirebaseService } from '../firebase/firebase.service';
 import { UsersService } from '../users/users.service';
 import { PlansService } from '../plans/plans.service';
 import { PartnersCoreService } from '../partners/partners-core.service';
+import { mismoLugar, ubicacionDe } from '../partners/partners.rules';
 import { UNIDADES_MAX, normUnidades, precioPara } from '../plans/pricing';
 import { recoverPassword } from '../auth/password.util';
 import { ActivityLogger } from '../activity-audit/core/activity-logger';
@@ -39,6 +40,7 @@ export type Ciclo = 'mensual' | 'anual';
 export interface RegisterInput {
   nombreConjunto?: string;
   ciudad?: string;
+  direccion?: string;
   tipo?: string;
   /** Número de unidades (apartamentos o casas) del conjunto. Define el precio del plan. */
   unidades?: number | string;
@@ -253,11 +255,17 @@ export class OnboardingService {
     const email = this.clean(input?.email, 120).toLowerCase();
     const telefono = String(input?.telefono ?? '').replace(/\D/g, '');
     const ciudad = this.clean(input?.ciudad, 150);
+    const direccion = this.clean(input?.direccion, 150);
     const mensaje = this.clean(input?.mensaje, 500);
     const tipo = TIPOS.includes(String(input?.tipo)) ? String(input?.tipo) : 'Campestre';
     const unidades = normUnidades(input?.unidades);
 
     if (nombreConjunto.length < 3) return { success: false, message: 'Escribe el nombre del conjunto (mínimo 3 letras).' };
+    // Las versiones viejas de la app no envían la dirección: solo se exige si viene el campo.
+    if (input?.direccion !== undefined) {
+      if (ciudad.length < 3) return { success: false, message: 'Escribe la ciudad del conjunto.' };
+      if (direccion.length < 5) return { success: false, message: 'Escribe la dirección del conjunto.' };
+    }
     if (!unidades) {
       return {
         success: false,
@@ -280,7 +288,12 @@ export class OnboardingService {
     const snapConj = await db.ref(MIRROR_CONJUNTOS).get();
     const objetivo = this.norm(nombreConjunto);
     const existentes = snapConj.exists() ? (Object.values(snapConj.val() || {}) as any[]) : [];
-    if (existentes.some((c) => this.norm(c?.nombre) === objetivo)) {
+    const repetido = existentes.find((c) => this.norm(c?.nombre) === objetivo);
+    if (repetido) {
+      // En otra ciudad es otro conjunto: puede registrarse agregando la ciudad al nombre.
+      if (ciudad && !mismoLugar({ nombre: nombreConjunto, ...ubicacionDe(repetido) }, { nombre: nombreConjunto, ciudad })) {
+        return { success: false, message: `Ya hay un conjunto con ese nombre en otra ciudad. Escríbelo con la tuya: «${nombreConjunto} ${ciudad.split(',')[0].trim()}».` };
+      }
       return { success: false, message: 'Ya existe un conjunto con ese nombre. Si es tuyo, ingresa o contáctanos.' };
     }
 
@@ -305,7 +318,9 @@ export class OnboardingService {
     const record: Record<string, any> = {
       id: conjuntoId,
       nombre: nombreConjunto,
-      direccion: ciudad,
+      // Sin dirección se conserva la costumbre anterior: la ciudad.
+      direccion: direccion || ciudad,
+      ciudad,
       tipo,
       unidades,
       descripcion: `Conjunto ${tipo}${mensaje ? ' - ' + mensaje : ''}`,
@@ -365,7 +380,7 @@ export class OnboardingService {
 
     // Si lo trajo un partner (enlace o prospecto reservado), queda a su nombre.
     await this.partners?.atribuirRegistro({
-      conjuntoId: key, nombre: nombreConjunto, codigo: this.clean(input?.partner, 60), email, telefono, planEnlace: this.clean(input?.planEnlace, 20),
+      conjuntoId: key, nombre: nombreConjunto, ciudad, direccion, codigo: this.clean(input?.partner, 60), email, telefono, planEnlace: this.clean(input?.planEnlace, 20),
     });
 
     this.activity?.log({
