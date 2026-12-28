@@ -27,6 +27,14 @@ export class PartnersController {
   @Get('conjuntos-libres')
   libres() { return this.partners.conjuntosLibres(); }
 
+  @ApiOperation({ summary: 'Prospectos de todos los partners' })
+  @Get('prospectos')
+  prospectos() { return this.partners.prospectos(); }
+
+  @ApiOperation({ summary: 'Decide si un prospecto es otro conjunto o el mismo que ya estaba' })
+  @Post('prospectos/:id/revision')
+  revision(@Param('id') id: string, @Body() body: any) { return this.partners.resolverProspecto(id, body?.distinto === true); }
+
   @ApiOperation({ summary: 'Aprueba o rechaza que el partner gane por un conjunto que administra' })
   @Post('conjuntos/:conjuntoId/conflicto')
   conflicto(@Param('conjuntoId') id: string, @Body() body: any) { return this.partners.resolverConflicto(id, body?.aprobar === true); }

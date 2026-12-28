@@ -9,7 +9,7 @@ import { normUnidades } from '../plans/pricing';
 import { ConjuntoPartner, P, PartnersCoreService } from './partners-core.service';
 import {
   Comision, Prospecto, RESERVA_DIAS, armarLiquidacion, diaCO, enEspera, esMes, esUrlSegura, limpiar, liquidacionId,
-  mesCO, normNombre, reservaDe, reservado, safeKey, slug, sumarDias, validarAcuerdo,
+  estadoProspecto, mesCO, mismoLugar, normNombre, otraDireccion, reservado, reservasDe, ubicacionDe, safeKey, slug, sumarDias, validarAcuerdo,
 } from './partners.rules';
 
 type R<T = {}> = Promise<{ success: boolean; message?: string } & Partial<T>>;
@@ -44,7 +44,7 @@ export class PartnersService {
   // -------------------------------------------------------------- vistas
 
   /** Conjuntos del partner con lo único que puede ver: nombre, plan y si pagó. */
-  private async conjuntosDe(partnerId: string, comisiones: Comision[]) {
+  private async conjuntosDe(partnerId: string, comisiones: Comision[], admin: boolean) {
     const [asignados, conjuntos, planes] = await Promise.all([
       this.core.lista<ConjuntoPartner>(P.conjuntos),
       this.core.leer<Record<string, any>>('mirror/conjuntos'),
@@ -69,6 +69,8 @@ export class PartnersService {
           desde: a.desde,
           origen: a.origen,
           conflicto: a.conflicto || '',
+          // Dónde queda: solo para el superAdmin.
+          ...(admin ? { ...ubicacionDe(c), motivo: a.motivo || '' } : {}),
           ultimoPago: ultima ? diaCO(new Date(ultima.fecha)) : '',
           ultimaComision: ultima?.valor || 0,
           enEsperaHasta: ultima && !ultima.liquidacionId && ultima.disponibleDesde > this.core.hoy() ? ultima.disponibleDesde : '',
@@ -77,11 +79,17 @@ export class PartnersService {
       .sort((x, y) => x.nombre.localeCompare(y.nombre, 'es'));
   }
 
-  private async prospectosDe(partnerId: string): Promise<Prospecto[]> {
+  private async prospectosDe(partnerId: string, admin: boolean): Promise<Prospecto[]> {
     const ahora = new Date();
     return (await this.core.lista<Prospecto>(P.prospectos))
       .filter((p) => p.partnerId === partnerId && reservado(p, ahora))
-      .sort((a, b) => b.creadoEn.localeCompare(a.creadoEn));
+      .sort((a, b) => b.creadoEn.localeCompare(a.creadoEn))
+      .map((p) => (admin ? { ...p, estado: estadoProspecto(p, ahora) } : this.paraPartner(p)));
+  }
+
+  /** Sin el otro conjunto o partner con el que se confunde. */
+  private paraPartner({ revisarCon, ...p }: Prospecto): Prospecto {
+    return p;
   }
 
   /** Últimos meses con movimiento + el actual, del más nuevo al más viejo. */
@@ -95,13 +103,13 @@ export class PartnersService {
       .map((mes) => armarLiquidacion(comisiones, partnerId, mes, guardadas[liquidacionId(partnerId, mes)], ahora));
   }
 
-  private async detalle(partnerId: string) {
+  private async detalle(partnerId: string, admin: boolean) {
     const [comisiones, guardadas, prospectos] = await Promise.all([
       this.core.comisiones(),
       this.core.leer<Record<string, any>>(P.liquidaciones),
-      this.prospectosDe(partnerId),
+      this.prospectosDe(partnerId, admin),
     ]);
-    const conjuntos = await this.conjuntosDe(partnerId, comisiones);
+    const conjuntos = await this.conjuntosDe(partnerId, comisiones, admin);
     const espera = enEspera(comisiones, partnerId, new Date());
     return {
       conjuntos,
@@ -116,12 +124,13 @@ export class PartnersService {
   async listar(mesRaw?: string) {
     const mes = esMes(mesRaw) ? String(mesRaw) : mesCO(new Date());
     const ahora = new Date();
-    const [perfiles, asignados, comisiones, guardadas, pedidos] = await Promise.all([
+    const [perfiles, asignados, comisiones, guardadas, pedidos, prospectos] = await Promise.all([
       this.core.lista<any>(P.perfiles),
       this.core.lista<ConjuntoPartner>(P.conjuntos),
       this.core.comisiones(),
       this.core.leer<Record<string, any>>(P.liquidaciones),
       this.core.lista<any>(P.pedidos),
+      this.core.lista<Prospecto>(P.prospectos),
     ]);
     const partners = perfiles
       .map((p) => {
@@ -141,7 +150,33 @@ export class PartnersService {
         };
       })
       .sort((a, b) => b.ventas - a.ventas || a.nombre.localeCompare(b.nombre, 'es'));
-    return { success: true, data: { mes, partners, pedidosKit: pedidos.filter((x) => !x.resuelto).length } };
+    return { success: true, data: { mes, partners, pedidosKit: pedidos.filter((x) => !x.resuelto).length, prospectosPorRevisar: prospectos.filter((x) => estadoProspecto(x, ahora) === 'por_revisar').length } };
+  }
+
+  /** Prospectos de todos los partners, del más nuevo al más viejo. */
+  async prospectos() {
+    const ahora = new Date();
+    const [lista, perfiles, conjuntos] = await Promise.all([
+      this.core.lista<Prospecto>(P.prospectos),
+      this.core.leer<Record<string, any>>(P.perfiles),
+      this.core.leer<Record<string, any>>('mirror/conjuntos'),
+    ]);
+    const data = lista
+      .map((p) => ({
+        ...p, estado: estadoProspecto(p, ahora), partner: perfiles?.[safeKey(p.partnerId)]?.nombre || 'Partner retirado',
+        registradoComo: p.conjuntoId ? String(conjuntos?.[safeKey(p.conjuntoId)]?.nombre || '') : '',
+      }))
+      .sort((a, b) => b.creadoEn.localeCompare(a.creadoEn));
+    return { success: true, data };
+  }
+
+  /** El superAdmin decide si un prospecto es otro conjunto o el mismo que ya estaba. */
+  async resolverProspecto(id: string, distinto: boolean): R {
+    const path = `${P.prospectos}/${safeKey(id)}`;
+    const p = await this.core.leer<Prospecto>(path);
+    if (!p || estadoProspecto(p, new Date()) !== 'por_revisar') return { success: false, message: 'Ese prospecto ya no está por revisar.' };
+    await this.ref(path).update({ revisar: null, ...(distinto ? {} : { descartado: true }) });
+    return { success: true, message: distinto ? `${p.nombre} queda reservado hasta el vencimiento.` : 'La reserva se retiró: es el mismo conjunto.' };
   }
 
   async crear(dto: any): R<{ data: any }> {
@@ -193,7 +228,7 @@ export class PartnersService {
   async ver(id: string): R<{ data: any }> {
     const p = await this.perfil(id);
     if (!p) return { success: false, message: 'El partner no existe.' };
-    return { success: true, data: { perfil: { ...p, enlace: this.enlace(p.codigo) }, ...(await this.detalle(p.id)) } };
+    return { success: true, data: { perfil: { ...p, enlace: this.enlace(p.codigo) }, ...(await this.detalle(p.id, true)) } };
   }
 
   async editar(id: string, dto: any): R {
@@ -347,7 +382,7 @@ export class PartnersService {
   async resumen(uid: string): R<{ data: any }> {
     const p = await this.perfil(uid);
     if (!p) return { success: false, message: 'Tu cuenta de partner ya no está activa. Escríbenos.' };
-    const { conjuntos, prospectos, meses, enEspera: espera } = await this.detalle(p.id);
+    const { conjuntos, prospectos, meses, enEspera: espera } = await this.detalle(p.id, false);
     return {
       success: true,
       data: {
@@ -367,6 +402,13 @@ export class PartnersService {
     const nombre = limpiar(dto?.nombre, 80);
     if (normNombre(nombre).length < 3) return { success: false, message: 'Escribe el nombre del conjunto (mínimo 3 letras).' };
     if (dto?.autorizacion !== true) return { success: false, message: 'Confirma que el contacto te autorizó a compartir sus datos.' };
+    // Las versiones viejas de la app no envían la dirección: solo se exige si viene el campo.
+    const ciudad = limpiar(dto?.ciudad, 80);
+    const direccion = limpiar(dto?.direccion, 150);
+    if (dto?.direccion !== undefined) {
+      if (ciudad.length < 3) return { success: false, message: 'Escribe la ciudad del conjunto.' };
+      if (direccion.length < 5) return { success: false, message: 'Escribe la dirección del conjunto.' };
+    }
     const unidades = normUnidades(dto?.unidades);
     if (!unidades) return { success: false, message: 'Escribe cuántas unidades tiene el conjunto.' };
     const ahora = new Date();
@@ -374,19 +416,29 @@ export class PartnersService {
     if (prospectos.filter((x) => x.partnerId === p.id && reservado(x, ahora)).length >= 50) {
       return { success: false, message: 'Tienes 50 prospectos reservados. Espera a que alguno empiece su prueba o venza.' };
     }
-    const n = normNombre(nombre);
+    // Mismo nombre y ciudad. Si las direcciones son distintas puede ser otro
+    // conjunto: se acepta y el superAdmin decide.
+    const lugar = { nombre, ciudad, direccion };
+    const clientes = conjuntos.map((c) => ({ nombre: String(c?.nombre || ''), ...ubicacionDe(c) })).filter((c) => c.nombre && mismoLugar(c, lugar));
+    const reservas = reservasDe(prospectos, lugar, ahora);
     // Mismo texto en los dos casos: no dice quién lo tiene.
-    if (conjuntos.some((c) => normNombre(c?.nombre) === n) || reservaDe(prospectos, nombre, ahora)) {
+    if ([...clientes, ...reservas].some((x) => !otraDireccion(x.direccion, direccion))) {
       return { success: false, message: 'Este conjunto ya es cliente de GoPase o está reservado. Si crees que es un error, escribe a soporte.' };
     }
+    const revisarCon = clientes.length
+      ? `${clientes[0].nombre}, ya es cliente (${clientes[0].direccion})`
+      : reservas.length
+        ? `${reservas[0].nombre}, reservado por ${(await this.perfil(reservas[0].partnerId))?.nombre || 'otro partner'} (${reservas[0].direccion})`
+        : '';
     const id = `${ahora.getTime()}${Math.floor(Math.random() * 900 + 100)}`;
     const data: Prospecto = {
-      id, partnerId: p.id, nombre, ciudad: limpiar(dto?.ciudad, 80), unidades,
+      id, partnerId: p.id, nombre, ciudad, direccion, unidades,
       contacto: limpiar(dto?.contacto, 80), telefono: String(dto?.telefono ?? '').replace(/\D/g, '').slice(0, 15),
       conflicto: dto?.conflicto === true, creadoEn: ahora.toISOString(), venceEl: sumarDias(diaCO(ahora), RESERVA_DIAS),
+      ...(revisarCon ? { revisar: true, revisarCon } : {}),
     };
     await this.ref(`${P.prospectos}/${id}`).set(data);
-    return { success: true, data };
+    return { success: true, data: this.paraPartner(data) };
   }
 
   async guardarPago(uid: string, dto: any): R {

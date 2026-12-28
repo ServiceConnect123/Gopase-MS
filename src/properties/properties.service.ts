@@ -293,6 +293,9 @@ export class PropertiesService {
       this.ADMIN_FIELDS.forEach((f) => {
         if (dto[f] !== undefined) patch[f] = f === 'porteriaVeEstado' ? dto[f] === true || dto[f] === 'true' : dto[f];
       });
+      // Las versiones viejas de la app enviaban la ciudad como dirección: no borra la real.
+      const txt = (v: unknown) => String(v ?? '').trim().toLowerCase();
+      if (txt(found.value?.direccion) && txt(patch.direccion) && txt(patch.direccion) === txt(found.value?.ciudad)) delete patch.direccion;
       // Con métodos de recaudo configurados, la llave la administra el módulo de cuota.
       if (found.value?.metodosRecaudo && Object.keys(found.value.metodosRecaudo).length) delete patch.llaveBreB;
       await this.firebase.db().ref(`${MIRROR_CONJUNTOS}/${found.key}`).update(patch);

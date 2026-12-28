@@ -25,6 +25,8 @@ export interface ConjuntoPartner {
   planEnlace: string;
   /** 'por_revisar' si administra el conjunto; 'aprobado' cuando el superAdmin lo acepta. */
   conflicto: '' | 'por_revisar' | 'aprobado';
+  /** Por qué se revisa: administra el conjunto o puede ser de otro partner. */
+  motivo?: '' | 'administra' | 'duplicado';
   desde: string;
 }
 
@@ -69,7 +71,7 @@ export class PartnersCoreService {
 
   /** Deja un conjunto recién registrado a nombre de su partner (si tiene). */
   async atribuirRegistro(d: {
-    conjuntoId: string; nombre: string; codigo?: string; email?: string; telefono?: string; planEnlace?: string;
+    conjuntoId: string; nombre: string; ciudad?: string; direccion?: string; codigo?: string; email?: string; telefono?: string; planEnlace?: string;
   }): Promise<void> {
     try {
       if (!this.firebase.isEnabled()) return;
@@ -82,7 +84,8 @@ export class PartnersCoreService {
         partnerId: r.partner.id,
         origen: r.origen,
         planEnlace: limpiar(d.planEnlace, 20),
-        conflicto: r.conflicto ? 'por_revisar' : '',
+        conflicto: r.motivo ? 'por_revisar' : '',
+        motivo: r.motivo,
         desde: new Date().toISOString(),
       };
       const cambios: Record<string, any> = { [`${P.conjuntos}/${safeKey(d.conjuntoId)}`]: reg };
