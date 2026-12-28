@@ -98,7 +98,7 @@ export class BillingService {
       periodo: String(dto.periodo ?? ''),
       concepto: String(dto.concepto ?? ''),
       // Ciclo de la suscripción que paga esta factura: 'mensual' (+1 mes) o
-      // 'anual' (+12 meses, con 10% de descuento ya reflejado en el monto).
+      // 'anual' (+12 meses, con el descuento ya reflejado en el monto).
       ciclo: this.normCiclo(dto.ciclo),
       estado: this.normEstado(dto.estado),
       // Comprobante(s): se conserva comprobanteUrl (el primero) por compatibilidad

@@ -92,7 +92,7 @@ export class EpaycoService {
 
   /**
    * Crea una sesión de pago en ePayco y devuelve el sessionId para el frontend.
-   * `ciclo` define si paga mensual (1 mes) o anual (12 meses con 10% desc).
+   * `ciclo` define si paga mensual (1 mes) o anual (12 meses con 2 gratis).
    */
   async createSession(opts: {
     conjunto: string;
