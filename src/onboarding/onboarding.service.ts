@@ -4,6 +4,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import { FirebaseService } from '../firebase/firebase.service';
 import { UsersService } from '../users/users.service';
 import { PlansService } from '../plans/plans.service';
+import { PartnersCoreService } from '../partners/partners-core.service';
 import { UNIDADES_MAX, normUnidades, precioPara } from '../plans/pricing';
 import { recoverPassword } from '../auth/password.util';
 import { ActivityLogger } from '../activity-audit/core/activity-logger';
@@ -49,6 +50,10 @@ export interface RegisterInput {
   password?: string;
   /** Honeypot anti-bots: un humano nunca lo llena. */
   website?: string;
+  /** Código del partner si llegó por un enlace de venta (/r/{codigo}). */
+  partner?: string;
+  /** Plan con el que abrió el enlace de venta. */
+  planEnlace?: string;
 }
 
 export interface SelectPlanInput {
@@ -79,6 +84,7 @@ export class OnboardingService {
     private readonly users: UsersService,
     private readonly plans: PlansService,
     @Optional() @Inject(ACTIVITY_LOGGER) private readonly activity?: ActivityLogger,
+    @Optional() private readonly partners?: PartnersCoreService,
   ) {
     this.trialMensual = this.intEnv('ONBOARDING_TRIAL_DIAS_MENSUAL', 15);
     this.trialAnual = this.intEnv('ONBOARDING_TRIAL_DIAS_ANUAL', 30);
@@ -356,6 +362,11 @@ export class OnboardingService {
       this.logger.warn(`[onboarding] asignar admin falló: ${userRes.message || ''}`);
       return { success: false, message: GENERIC_FAIL };
     }
+
+    // Si lo trajo un partner (enlace o prospecto reservado), queda a su nombre.
+    await this.partners?.atribuirRegistro({
+      conjuntoId: key, nombre: nombreConjunto, codigo: this.clean(input?.partner, 60), email, telefono, planEnlace: this.clean(input?.planEnlace, 20),
+    });
 
     this.activity?.log({
       vista: 'Registró conjunto',

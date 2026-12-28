@@ -92,7 +92,7 @@ export class EpaycoService {
 
   /**
    * Crea una sesión de pago en ePayco y devuelve el sessionId para el frontend.
-   * `ciclo` define si paga mensual (1 mes) o anual (12 meses con 10% desc).
+   * `ciclo` define si paga mensual (1 mes) o anual (12 meses con 2 gratis).
    */
   async createSession(opts: {
     conjunto: string;
@@ -459,7 +459,7 @@ export class EpaycoService {
       const reviewed = await this.billing.review(id, {
         estado: 'confirmada',
         revisadoPor: 'epayco_webhook',
-        nota: `Referencia ePayco: ${ref}`,
+        nota: `Referencia ePayco: ${ref}${cfg.test ? ' [modo prueba]' : ''}`,
       });
 
       this.logger.log(`[epayco] webhook OK: ${conjunto}/${planId}/${cicloNorm} ref=${ref}`);

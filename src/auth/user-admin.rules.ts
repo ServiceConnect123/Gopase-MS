@@ -78,7 +78,7 @@ export function puedeAsignar(
   const rolNuevo = nuevoRol === undefined ? undefined : norm(nuevoRol);
   const cambiaRol = rolNuevo !== undefined && rolNuevo !== '' && (!objetivo.existe || rolNuevo !== rolActual);
   if (cambiaRol) {
-    if (rolNuevo === 'superadmin') return NO('Solo un superAdmin asigna ese rol.');
+    if (rolNuevo === 'superadmin' || rolNuevo === 'partner') return NO('Solo un superAdmin asigna ese rol.');
     if (rolNuevo === 'admin' && !esAdmin(actor.rol)) return NO('Solo la administración asigna el rol administrador.');
     if (!esPersonal(actor.rol)) return NO('No puedes cambiar tu rol.');
   }

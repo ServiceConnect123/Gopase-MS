@@ -5,6 +5,9 @@ const assert = require('node:assert');
 const path = require('path');
 const {
   RANGOS_DEFAULT,
+  RANGOS_LANZAMIENTO,
+  DESCUENTO_ANUAL,
+  precioConjunto,
   normUnidades,
   normRangos,
   validarRangos,
@@ -19,12 +22,15 @@ test('cada rango cobra su precio, incluidos los bordes', () => {
   assert.strictEqual(precioPara(premium, 50).precioMensual, 99000);
   assert.deepStrictEqual(precioPara(premium, 51), { precioMensual: 149000, aLaMedida: false, rango: { desde: 51, hasta: 130 } });
   assert.strictEqual(precioPara(premium, 130).precioMensual, 149000);
-  assert.strictEqual(precioPara(premium, 131).precioMensual, 229000);
-  assert.strictEqual(precioPara(premium, 300).precioMensual, 229000);
+  assert.strictEqual(precioPara(premium, 131).precioMensual, 259000);
+  assert.strictEqual(precioPara(premium, 200).precioMensual, 259000);
+  assert.strictEqual(precioPara(premium, 201).precioMensual, 299000);
+  assert.strictEqual(precioPara(premium, 301).precioMensual, 379000);
+  assert.strictEqual(precioPara(premium, 500).precioMensual, 379000);
 });
 
-test('más de 300 unidades es a la medida', () => {
-  assert.deepStrictEqual(precioPara(premium, 301), { precioMensual: 0, aLaMedida: true, rango: null });
+test('más de 500 unidades es a la medida', () => {
+  assert.deepStrictEqual(precioPara(premium, 501), { precioMensual: 0, aLaMedida: true, rango: null });
 });
 
 test('conjunto sin unidades usa el precio de referencia del plan', () => {
@@ -99,4 +105,51 @@ test('se cobra con el mayor entre declaradas y reales', () => {
   assert.deepStrictEqual(unidadesInfo(0, 25), { declaradas: 0, reales: 25, efectivas: 25 });
   // 40 declaradas pero 63 reales: pasa del rango "Hasta 50" a "51–130".
   assert.strictEqual(precioPara(premium, unidadesInfo(40, 63).efectivas).precioMensual, 149000);
+});
+
+// Cambio de precios: quien ya estaba conserva el suyo.
+const { PlansService } = require(path.join(__dirname, '../dist/plans/plans.service.js'));
+const trasCambio = { ...premium, precioMensual: 149000, rangosAnteriores: RANGOS_LANZAMIENTO.premium, precioDesde: '2027-01-10T00:00:00.000Z' };
+
+test('conjunto registrado antes del cambio (o sin fecha) conserva su precio', () => {
+  assert.strictEqual(precioConjunto(trasCambio, 200, '2026-11-01T00:00:00.000Z').precioMensual, 229000);
+  assert.strictEqual(precioConjunto(trasCambio, 200, undefined).precioMensual, 229000);
+  assert.strictEqual(precioConjunto(trasCambio, 200, '2027-01-11T00:00:00.000Z').precioMensual, 259000);
+  assert.strictEqual(precioConjunto(trasCambio, 0, undefined).precioMensual, 149000);
+});
+test('conjunto antiguo de 301 a 500 pasa de «a la medida» al precio publicado', () => {
+  assert.strictEqual(precioConjunto(trasCambio, 400, undefined).precioMensual, 379000);
+});
+test('si el precio nuevo es menor, el conjunto antiguo paga el menor', () => {
+  assert.strictEqual(precioConjunto({ ...trasCambio, rangos: [{ hasta: 500, precioMensual: 80000 }] }, 200, undefined).precioMensual, 80000);
+});
+test('pagar el año son 10 mensualidades exactas', () => {
+  for (const t of Object.values(RANGOS_DEFAULT)) for (const r of t) assert.strictEqual(montoPorCiclo(r.precioMensual, 'anual', DESCUENTO_ANUAL), r.precioMensual * 10);
+});
+function planesFalsos(planes, conjuntos) {
+  const data = { mirror: { planes, conjuntos } };
+  const nodo = (p) => p.split('/').reduce((o, k) => o?.[k], data);
+  const ref = (p) => ({
+    get: async () => ({ exists: () => nodo(p) !== undefined, val: () => structuredClone(nodo(p)) }),
+    child: (k) => ref(`${p}/${k}`),
+    set: async (v) => { const ks = p.split('/'); nodo(ks.slice(0, -1).join('/'))[ks.at(-1)] = v; },
+    update: async (v) => { Object.assign(nodo(p), v); },
+  });
+  return { data, s: new PlansService({ isEnabled: () => true, db: () => ({ ref }), liveValues: async () => [] }) };
+}
+test('al desplegar: los planes de lanzamiento cambian una sola vez y los clientes no pagan más', async () => {
+  const plan = (id, extra = {}) => ({ id, nombre: id, precioMensual: RANGOS_LANZAMIENTO[id][1].precioMensual, descuentoAnual: 0.1, esBase: true, rangos: RANGOS_LANZAMIENTO[id], modulos: [], ...extra });
+  const propios = [{ hasta: 100, precioMensual: 55000 }, { hasta: 200, precioMensual: 77000 }];
+  const { data, s } = planesFalsos(
+    { basico: plan('basico'), medio: plan('medio', { rangos: propios, precioMensual: 77000 }), premium: plan('premium') },
+    { viejo: { id: 'viejo', nombre: 'Viejo', unidades: 250, planId: 'premium', creadoEn: '2026-10-01T00:00:00.000Z' }, nuevo: { id: 'nuevo', nombre: 'Nuevo', unidades: 250, planId: 'premium', creadoEn: '2099-01-01T00:00:00.000Z' } });
+  assert.strictEqual((await s.getPlanDeConjunto('Viejo')).precioMensual, 229000);
+  assert.strictEqual((await s.getPlanDeConjunto('Nuevo')).precioMensual, 299000);
+  assert.strictEqual((await s.precioDeConjunto('Viejo', 'premium')).precioMensual, 229000);
+  assert.strictEqual((await s.precioDeConjunto('Nuevo', 'premium')).precioMensual, 299000);
+  const desde = data.mirror.planes.premium.precioDesde;
+  await s.list();
+  assert.strictEqual(data.mirror.planes.premium.precioDesde, desde);
+  assert.deepStrictEqual(data.mirror.planes.medio.rangos, propios); // tabla editada a mano: no se toca
+  assert.strictEqual((await s.catalogoPublico()).find((p) => p.id === 'premium').rangosAnteriores, undefined);
 });
