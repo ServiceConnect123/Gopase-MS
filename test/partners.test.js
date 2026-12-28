@@ -195,7 +195,7 @@ test('la reserva manda sobre el enlace de otro partner y vence a los 60 días', 
   assert.strictEqual(fb.data.partners.conjuntos.c9.partnerId, 'camila');
   assert.strictEqual(fb.data.partners.prospectos[r.data.id].conjuntoId, 'c9');
   const vencida = { ...r.data, conjuntoId: undefined, venceEl: '2020-01-01' };
-  assert.strictEqual(R.reservaDe([vencida], 'edificio cedro', new Date()), null);
+  assert.strictEqual(R.reservasDe([vencida], { nombre: 'edificio cedro' }, new Date()).length, 0);
 });
 
 test('prospecto: exige autorización del contacto', async () => {
@@ -265,4 +265,84 @@ test('la sesión de partner no sirve para datos de conjuntos', () => {
 test('un administrador no puede crear partners por la vía de usuarios', () => {
   const admin = { uid: 'a', rol: 'admin', conjunto: 'X' };
   assert.strictEqual(puedeAsignar(admin, { uid: 'b', existe: false }, 'partner', 'X').ok, false);
+});
+
+// ------------------------------------------------- dirección y duplicados
+const P = (nombre, ciudad, direccion) => ({ nombre, ciudad, direccion, unidades: 32, autorizacion: true });
+
+test('mismo conjunto: nombre y ciudad, con o sin la ciudad en el nombre', () => {
+  const m = (a, ca, b, cb) => R.mismoLugar({ nombre: a, ciudad: ca }, { nombre: b, ciudad: cb });
+  assert.ok(m('Torres del Parque', 'Bogotá, Bogotá D.C.', 'torres del párque Bogotá', 'Bogota D.C.'));
+  assert.ok(!m('Torres del Parque', 'Barranquilla, Atlántico', 'Torres del Parque', 'Bogotá'));
+  assert.ok(m('Torres del Parque', '', 'Torres del Parque', 'Bogotá')); // sin ciudad: se asume el mismo
+  assert.ok(!m('Bogotá', 'Bogotá', 'Torres', 'Bogotá'));
+});
+
+test('direcciones: reconoce las formas de escribirlas', () => {
+  assert.ok(!R.otraDireccion('Calle 84 # 50-20', 'Cl 84 No. 50 - 20, barrio Norte'));
+  assert.ok(!R.otraDireccion('Cra. 7 A # 12-30', 'Carrera 7a N° 12 30'));
+  assert.ok(R.otraDireccion('Calle 84 # 50-20', 'Carrera 84 # 50-20'));
+  assert.ok(R.otraDireccion('Calle 84 # 50-20', 'Calle 84 # 50-21'));
+  assert.ok(!R.otraDireccion('', 'Calle 1 # 2-3'));
+});
+
+test('ubicación: los conjuntos viejos guardaban la ciudad como dirección', () => {
+  assert.deepStrictEqual(R.ubicacionDe({ direccion: 'Barranquilla, Atlántico' }), { ciudad: 'Barranquilla, Atlántico', direccion: '' });
+  assert.deepStrictEqual(R.ubicacionDe({ direccion: 'Calle 1 # 2-3, Cali' }), { ciudad: '', direccion: 'Calle 1 # 2-3, Cali' });
+  assert.deepStrictEqual(R.ubicacionDe({ direccion: 'Cali', ciudad: 'Cali' }), { ciudad: 'Cali', direccion: '' });
+  assert.deepStrictEqual(R.ubicacionDe(undefined), { ciudad: '', direccion: '' });
+});
+
+test('prospecto: pide ciudad y dirección, y el mismo nombre en otra ciudad no choca', async () => {
+  const { s, core, fb } = escenario();
+  assert.match((await s.registrarProspecto('camila', P('Cedro', '', 'Calle 1 # 2-3'))).message, /ciudad/);
+  assert.match((await s.registrarProspecto('camila', P('Cedro', 'Cali', ''))).message, /dirección/);
+  const a = await s.registrarProspecto('camila', P('Cedro', 'Barranquilla', 'Calle 1 # 2-3'));
+  const b = await s.registrarProspecto('julian', P('Cedro', 'Bogotá', 'Calle 1 # 2-3'));
+  assert.ok(a.success && b.success && !b.data.revisar);
+  // Se registra el de Bogotá: queda a nombre de Julián, no de quien reservó primero.
+  await core.atribuirRegistro({ conjuntoId: 'c9', nombre: 'Cedro Bogotá', ciudad: 'Bogotá, Bogotá D.C.', direccion: 'Cll 1 No 2-3' });
+  assert.strictEqual(fb.data.partners.conjuntos.c9.partnerId, 'julian');
+  assert.strictEqual(fb.data.partners.conjuntos.c9.conflicto, '');
+  assert.strictEqual(fb.data.partners.prospectos[a.data.id].conjuntoId, undefined);
+});
+
+test('mismo nombre y ciudad, otra dirección: lo decide el superAdmin', async () => {
+  const { s, fb } = escenario();
+  const a = await s.registrarProspecto('camila', P('Cedro', 'Cali', 'Calle 1 # 2-3'));
+  assert.match((await s.registrarProspecto('julian', P('Cedro', 'Cali', 'Cl 1 No. 2-3'))).message, /reservado/);
+  const b = await s.registrarProspecto('julian', P('Cedro', 'Cali', 'Calle 90 # 12-30'));
+  assert.strictEqual(b.data.revisar, true);
+  assert.strictEqual(b.data.revisarCon, undefined); // el partner no ve de quién es el otro
+  assert.strictEqual((await s.resumen('julian')).data.prospectos[0].revisarCon, undefined);
+  const lista = (await s.prospectos()).data;
+  const fila = lista.find((x) => x.id === b.data.id);
+  assert.strictEqual(fila.estado, 'por_revisar');
+  assert.match(fila.revisarCon, /reservado por Camila Torres \(Calle 1 # 2-3\)/);
+  assert.strictEqual((await s.listar()).data.prospectosPorRevisar, 1);
+  assert.strictEqual((await s.resolverProspecto(b.data.id, true)).success, true);
+  assert.strictEqual((await s.resolverProspecto(b.data.id, true)).success, false);
+  assert.strictEqual((await s.prospectos()).data.find((x) => x.id === b.data.id).estado, 'reservado');
+  // Rechazado: deja de reservar.
+  fb.data.partners.prospectos[a.data.id].revisar = true;
+  await s.resolverProspecto(a.data.id, false);
+  assert.strictEqual((await s.prospectos()).data.find((x) => x.id === a.data.id).estado, 'descartado');
+  assert.ok((await s.registrarProspecto('julian', P('Cedro', 'Cali', 'Calle 1 # 2-3'))).success);
+});
+
+test('registro con otra dirección que la reservada: queda por revisar', async () => {
+  const { s, core, fb } = escenario();
+  await s.registrarProspecto('camila', P('Cedro', 'Cali', 'Calle 1 # 2-3'));
+  const reg = (id, x) => core.atribuirRegistro({ conjuntoId: id, nombre: 'Cedro', ciudad: 'Cali', direccion: 'Calle 90 # 12-30', ...x });
+  await reg('c8', { codigo: 'julian-mesa' });
+  assert.deepStrictEqual([fb.data.partners.conjuntos.c8.partnerId, fb.data.partners.conjuntos.c8.motivo], ['julian', 'duplicado']);
+  await reg('c9', {});
+  assert.deepStrictEqual([fb.data.partners.conjuntos.c9.partnerId, fb.data.partners.conjuntos.c9.motivo], ['camila', 'duplicado']);
+});
+
+test('la dirección de un conjunto solo la ve el superAdmin', async () => {
+  const { s, fb } = escenario();
+  Object.assign(fb.data.mirror.conjuntos.c1, { ciudad: 'Cali', direccion: 'Calle 1 # 2-3' });
+  assert.strictEqual((await s.ver('camila')).data.conjuntos[0].direccion, 'Calle 1 # 2-3');
+  assert.strictEqual((await s.resumen('camila')).data.conjuntos[0].direccion, undefined);
 });
