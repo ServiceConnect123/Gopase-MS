@@ -400,3 +400,111 @@ test('Inicio: vigilante en turno según la minuta abierta del conjunto', async (
   assert.deepStrictEqual(r.vigilanteEnTurno, { nombre: 'Vigi Pérez', phone: '3009998877' });
   assert.ok(sheetsLlamado, 'Sheets se refresca en segundo plano');
 });
+
+// ---------------------------------------------------------------------------
+// Aviso o aprobación de la administración (Configuración → Inquilinos)
+// ---------------------------------------------------------------------------
+const conAprobacion = (x, si = true) => { x.fb.data.mirror.conjuntos = { v: { id: 'v', nombre: 'Villa Test', inquilinosAprobacion: si } }; return x; };
+
+test('solo avisar: entra de inmediato y queda por revisar una vez', async () => {
+  const { svc, enviados, fb } = conAprobacion(escenario(), false);
+  const r = await svc.crear('carlos', nuevo);
+  assert.strictEqual(enviados.length, 1);
+  assert.strictEqual((await svc.listar('carlos'))[0].estado, 'activo');
+  assert.strictEqual((await svc.porRevisar('villa test')).data.length, 1);
+  assert.strictEqual((await svc.porRevisar('Otro')).data.length, 0);
+  assert.ok((await svc.marcarRevisado(r.usuario)).success);
+  assert.strictEqual((await svc.porRevisar('Villa Test')).data.length, 0);
+  // Renovar fechas no avisa; cambiar de documento sí.
+  await svc.actualizar('carlos', r.usuario, { fin: '2099-01-01', nombre: 'ANA GOMEZ' });
+  assert.strictEqual((await svc.porRevisar('Villa Test')).data.length, 0);
+  await svc.actualizar('carlos', r.usuario, { nombre: 'Pedro Salas' });
+  assert.strictEqual((await svc.porRevisar('Villa Test')).data.length, 1);
+  assert.strictEqual(fb.data.mirror.usuarios[r.usuario].inquilino.aprobacion, undefined);
+});
+
+test('los que registra la administración quedan aprobados', async () => {
+  const { svc, enviados } = conAprobacion(escenario());
+  await svc.crear('carlos', nuevo, true);
+  assert.strictEqual(enviados.length, 1);
+  assert.strictEqual((await svc.porRevisar('Villa Test')).data.length, 0);
+});
+
+test('pedir aprobación: sin acceso hasta aprobar; entonces se envía', async () => {
+  const { svc, enviados, fb } = conAprobacion(escenario());
+  const r = await svc.crear('carlos', nuevo);
+  assert.strictEqual(r.pendiente, true);
+  assert.strictEqual(enviados.length, 0);
+  assert.strictEqual(fb.authDisabled[r.usuario], true);
+  const d = fb.data.mirror.usuarios[r.usuario];
+  assert.match(rules.mensajeAccesoInquilino(d.inquilino), /aún no ha aprobado/);
+  assert.strictEqual(rules.puedePagarPorCuenta(d, 'carlos'), false);
+  assert.strictEqual((await svc.enviarAcceso('carlos', r.usuario)).success, false);
+  // Retirar y devolver no salta la aprobación.
+  await svc.setRevocado('carlos', r.usuario, true);
+  await svc.setRevocado('carlos', r.usuario, false);
+  assert.strictEqual(fb.authDisabled[r.usuario], true);
+  assert.strictEqual((await svc.listar('carlos'))[0].estado, 'por_aprobar');
+  assert.ok((await svc.aprobar(r.usuario)).success);
+  assert.strictEqual(enviados.length, 1);
+  assert.strictEqual(fb.authDisabled[r.usuario], false);
+  assert.strictEqual((await svc.listar('carlos'))[0].estado, 'activo');
+  assert.strictEqual((await svc.aprobar(r.usuario)).success, false, 'una sola vez');
+  // Otro documento/persona: vuelve a pendiente y al aprobar conserva su clave.
+  assert.strictEqual((await svc.actualizar('carlos', r.usuario, { nombre: 'Pedro Salas' })).pendiente, true);
+  await svc.aprobar(r.usuario);
+  assert.strictEqual(enviados.length, 1);
+});
+
+test('rechazar pide motivo; el propietario corrige y vuelve a enviar', async () => {
+  const { svc, enviados, fb } = conAprobacion(escenario());
+  const r = await svc.crear('carlos', nuevo);
+  assert.strictEqual((await svc.rechazar(r.usuario, ' ')).success, false);
+  await svc.rechazar(r.usuario, 'El documento no coincide.');
+  let t = (await svc.listar('carlos'))[0];
+  assert.deepStrictEqual([t.estado, t.motivoRechazo], ['rechazado', 'El documento no coincide.']);
+  assert.strictEqual((await svc.porRevisar('Villa Test')).data.length, 0);
+  assert.strictEqual((await svc.actualizar('carlos', r.usuario, { documentNumber: '99' })).pendiente, true);
+  t = (await svc.listar('carlos'))[0];
+  assert.deepStrictEqual([t.estado, t.motivoRechazo], ['por_aprobar', '']);
+  await svc.aprobar(r.usuario);
+  assert.strictEqual(enviados.length, 1);
+  assert.ok(!Object.values(fb.data.mirror.usuarios[r.usuario].inquilino).includes(null));
+});
+
+test('aprobado sin WhatsApp: el propietario ve el acceso una sola vez', async () => {
+  const { svc, enviados } = conAprobacion(escenario());
+  const r = await svc.crear('carlos', { ...nuevo, phone: '', enviarAcceso: false });
+  assert.strictEqual(r.credenciales, undefined);
+  assert.strictEqual((await svc.datosAcceso('carlos', r.usuario)).success, false, 'antes de aprobar no');
+  await svc.aprobar(r.usuario);
+  assert.strictEqual(enviados.length, 0);
+  assert.strictEqual((await svc.datosAcceso('laura', r.usuario)).success, false);
+  assert.strictEqual((await svc.datosAcceso('carlos', r.usuario)).credenciales.password, 'Temp-123abc');
+  assert.strictEqual((await svc.datosAcceso('carlos', r.usuario)).success, false);
+});
+
+test('si lo retira la administración, el propietario no puede devolverlo', async () => {
+  const { svc } = conAprobacion(escenario(), false);
+  const r = await svc.crear('carlos', nuevo);
+  await svc.setRevocado('carlos', r.usuario, true, true);
+  assert.strictEqual((await svc.setRevocado('carlos', r.usuario, false)).success, false);
+  await svc.setRevocado('carlos', r.usuario, true);
+  assert.strictEqual((await svc.setRevocado('carlos', r.usuario, false)).success, false, 'retirarlo otra vez no lo evade');
+  assert.ok((await svc.setRevocado('carlos', r.usuario, false, true)).success);
+  assert.strictEqual((await svc.listar('carlos'))[0].estado, 'activo');
+});
+
+test('solo la administración de ese conjunto aprueba', async () => {
+  const { TenantsController } = require(path.join(__dirname, '../dist/tenants/tenants.controller.js'));
+  const x = conAprobacion(escenario());
+  const c = new TenantsController(x.svc, x.fb);
+  const r = await x.svc.crear('carlos', nuevo);
+  const como = (rol, conjunto, sub) => ({ user: { rol, conjunto, sub } });
+  for (const req of [{}, como('propietario', 'Villa Test', 'carlos'), como('vigilante', 'Villa Test', 'v'), como('contador', 'Villa Test', 'k'), como('admin', 'Otro', 'z')]) {
+    await assert.rejects(() => c.aprobar(req, r.usuario));
+    await assert.rejects(() => c.revision(req, 'Villa Test'));
+  }
+  assert.strictEqual((await c.revision(como('admin', 'Villa Test', 'laura'), 'Villa Test')).data.length, 1);
+  assert.ok((await c.aprobar(como('admin', 'Villa Test', 'laura'), r.usuario)).success);
+});

@@ -262,7 +262,10 @@ export class PropertiesService {
     'adminUsuario', 'adminNombre', 'adminWhatsapp', 'notifActivo',
     // Portería ve si cada residente está al día (nunca montos). Apagado por defecto.
     'porteriaVeEstado',
+    // La administración aprueba a los inquilinos antes de darles acceso. Apagado = solo se le avisa.
+    'inquilinosAprobacion',
   ] as const;
+  private readonly ADMIN_SI_NO: readonly string[] = ['porteriaVeEstado', 'inquilinosAprobacion'];
 
   /**
    * Config del conjunto para el ADMIN (por nombre o id). Solo campos no
@@ -275,7 +278,7 @@ export class PropertiesService {
     if (!found) return null;
     const c = found.value || {};
     const out: Record<string, any> = { id: String(c.id ?? ''), nombre: c.nombre ?? '' };
-    this.ADMIN_FIELDS.forEach((f) => { out[f] = c[f] ?? (f === 'moneda' ? 'COP' : f === 'porteriaVeEstado' ? false : ''); });
+    this.ADMIN_FIELDS.forEach((f) => { out[f] = c[f] ?? (f === 'moneda' ? 'COP' : this.ADMIN_SI_NO.includes(f) ? false : ''); });
     return out;
   }
 
@@ -291,7 +294,7 @@ export class PropertiesService {
     try {
       const patch: Record<string, any> = { _fbWrite: true };
       this.ADMIN_FIELDS.forEach((f) => {
-        if (dto[f] !== undefined) patch[f] = f === 'porteriaVeEstado' ? dto[f] === true || dto[f] === 'true' : dto[f];
+        if (dto[f] !== undefined) patch[f] = this.ADMIN_SI_NO.includes(f) ? dto[f] === true || dto[f] === 'true' : dto[f];
       });
       // Las versiones viejas de la app enviaban la ciudad como dirección: no borra la real.
       const txt = (v: unknown) => String(v ?? '').trim().toLowerCase();

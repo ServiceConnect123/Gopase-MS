@@ -50,12 +50,58 @@ export class TenantsController {
     return { success: !!data, data };
   }
 
+  private esAdmin(req: any): boolean {
+    return ['admin', 'superadmin'].includes(String(req?.user?.rol || '').toLowerCase());
+  }
+
+  /** Solo el administrador del conjunto (o el superAdmin). Sin sesión, nadie. */
+  private async soloAdminDe(req: any, conjunto: string): Promise<void> {
+    if (!this.esAdmin(req)) throw new ForbiddenException('Solo la administración del conjunto puede hacerlo.');
+    await assertConjuntoPermitido(req, this.firebase, conjunto);
+  }
+
+  @ApiOperation({ summary: 'Inquilinos por aprobar o por revisar del conjunto (administración)' })
+  @Get('revision')
+  async revision(@Req() req: any, @Query('conjunto') conjunto?: string) {
+    await this.soloAdminDe(req, String(conjunto || ''));
+    return { success: true, ...(await this.tenants.porRevisar(String(conjunto || ''))) };
+  }
+
+  @ApiOperation({ summary: 'Aprobar a un inquilino' })
+  @Post(':usuario/aprobar')
+  async aprobar(@Req() req: any, @Param('usuario') usuario: string) {
+    await this.soloAdminDe(req, await this.tenants.conjuntoDe(usuario));
+    return this.tenants.aprobar(usuario);
+  }
+
+  @ApiOperation({ summary: 'Rechazar a un inquilino con un motivo' })
+  @Post(':usuario/rechazar')
+  async rechazar(@Req() req: any, @Param('usuario') usuario: string, @Body() body: { motivo?: string }) {
+    await this.soloAdminDe(req, await this.tenants.conjuntoDe(usuario));
+    return this.tenants.rechazar(usuario, body?.motivo);
+  }
+
+  @ApiOperation({ summary: 'Marcar como revisado un inquilino nuevo' })
+  @Post(':usuario/revisado')
+  async revisado(@Req() req: any, @Param('usuario') usuario: string) {
+    await this.soloAdminDe(req, await this.tenants.conjuntoDe(usuario));
+    return this.tenants.marcarRevisado(usuario);
+  }
+
+  @ApiOperation({ summary: 'Datos de acceso de un inquilino aprobado sin WhatsApp (una sola vez)' })
+  @Post(':usuario/datos-acceso')
+  async datosAcceso(@Req() req: any, @Param('usuario') usuario: string, @Body() body: { propietario?: string }) {
+    const p = await this.propietarioDe(req, body?.propietario);
+    return this.tenants.datosAcceso(p, usuario);
+  }
+
   @ApiOperation({ summary: 'Inquilinos de un propietario' })
   @ApiQuery({ name: 'propietario', required: false, description: 'Solo admin/superAdmin; el propietario usa su token' })
   @Get()
   async listar(@Req() req: any, @Query('propietario') propietario?: string) {
     const p = await this.propietarioDe(req, propietario);
-    return { success: true, data: await this.tenants.listar(p) };
+    const pideAprobacion = !this.esAdmin(req) && (await this.tenants.pideAprobacionDe(p));
+    return { success: true, data: await this.tenants.listar(p), pideAprobacion };
   }
 
   @ApiOperation({ summary: 'Registrar un inquilino (crea su cuenta y le envía el acceso por WhatsApp)' })
@@ -83,28 +129,28 @@ export class TenantsController {
   @Post()
   async crear(@Req() req: any, @Body() body: TenantInput & { propietario?: string }) {
     const p = await this.propietarioDe(req, body?.propietario);
-    return this.tenants.crear(p, body || {});
+    return this.tenants.crear(p, body || {}, this.esAdmin(req));
   }
 
   @ApiOperation({ summary: 'Editar datos, fechas o permisos de un inquilino' })
   @Put(':usuario')
   async actualizar(@Req() req: any, @Param('usuario') usuario: string, @Body() body: TenantInput & { propietario?: string }) {
     const p = await this.propietarioDe(req, body?.propietario);
-    return this.tenants.actualizar(p, usuario, body || {});
+    return this.tenants.actualizar(p, usuario, body || {}, this.esAdmin(req));
   }
 
   @ApiOperation({ summary: 'Retirar el acceso de un inquilino' })
   @Post(':usuario/revocar')
   async revocar(@Req() req: any, @Param('usuario') usuario: string, @Body() body: { propietario?: string }) {
     const p = await this.propietarioDe(req, body?.propietario);
-    return this.tenants.setRevocado(p, usuario, true);
+    return this.tenants.setRevocado(p, usuario, true, this.esAdmin(req));
   }
 
   @ApiOperation({ summary: 'Devolver el acceso a un inquilino' })
   @Post(':usuario/reactivar')
   async reactivar(@Req() req: any, @Param('usuario') usuario: string, @Body() body: { propietario?: string }) {
     const p = await this.propietarioDe(req, body?.propietario);
-    return this.tenants.setRevocado(p, usuario, false);
+    return this.tenants.setRevocado(p, usuario, false, this.esAdmin(req));
   }
 
   @ApiOperation({ summary: 'Reenviar usuario y contraseña temporal por WhatsApp' })

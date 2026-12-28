@@ -439,7 +439,9 @@ export class HomeService {
         // Vencidos y revocados salen como «Desactivados» (decisión del refactor):
         // portería debe saber que ya no ingresan como residentes. Sin estado de pago.
         const desactivado = estado === 'vencido' || estado === 'revocado';
-        if (estado !== 'activo' && estado !== 'programado' && !desactivado) continue;
+        // Sin aprobar: portería lo ve y sabe a quién llamar; la app no niega la entrada.
+        const sinAprobar = estado === 'por_aprobar' || estado === 'rechazado';
+        if (estado !== 'activo' && estado !== 'programado' && !desactivado && !sinAprobar) continue;
         const dueno = porDueno.get(normU(raw.propietarioUsuario));
         if (!dueno) continue; // de otro conjunto o sin propietario
         const doc = ocultarDocumento(raw?.documentNumber ?? raw?.cedula);
@@ -453,7 +455,7 @@ export class HomeService {
           estadoArriendo: estado,
           ...(desactivado
             ? { desactivado: true }
-            : { estado: dueno.estado, paymentStatus: dueno.paymentStatus, paymentAmount: dueno.paymentAmount }),
+            : sinAprobar ? {} : { estado: dueno.estado, paymentStatus: dueno.paymentStatus, paymentAmount: dueno.paymentAmount }),
         });
       }
     }
@@ -478,6 +480,8 @@ export class HomeService {
       if (!verEstado) usuarios.sort((a: any, b: any) => String(a.unidad || a.username).localeCompare(String(b.unidad || b.username), 'es', { numeric: true }));
       return {
         role, vigilanteEnTurno, usuarios, ownerMonths: [], verEstado,
+        // A quién llamar si llega un inquilino sin aprobar.
+        adminTelefono: this.properties ? String((await this.properties.getAdminConfig?.(complex || ''))?.adminWhatsapp || '') : '',
         counts: verEstado ? counts : { total: counts.total, alDia: 0, pendientes: 0 },
       } as any;
     }

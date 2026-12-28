@@ -12,6 +12,7 @@ import {
   resumenParaSesion,
   validarArriendo,
   errorCelularInquilino,
+  cambioIdentidad,
 } from './tenant-rules';
 
 const MIRROR_USERS = 'mirror/usuarios';
@@ -84,7 +85,39 @@ export class TenantsService {
       propietarioNombre: String(d.propietarioNombre || ''),
       estado: estadoInquilino(d),
       creadoEn: String(d.creadoEn || ''),
+      motivoRechazo: d.aprobacion === 'rechazado' ? String(d.motivoRechazo || '') : '',
+      accesoPorEntregar: d.accesoPorEntregar === true,
+      retiradoPorAdmin: d.revocado === true && d.revocadoPorAdmin === true,
     };
+  }
+
+  /** ¿El conjunto pide aprobar a los inquilinos? (Configuración → Inquilinos; apagado por defecto). */
+  async pideAprobacion(conjunto: unknown): Promise<boolean> {
+    const n = (s: unknown) => String(s ?? '').trim().toLowerCase();
+    if (!n(conjunto)) return false;
+    const c = (await this.firebase.liveValues<any>('mirror/conjuntos')).find((x) => n(x?.nombre) === n(conjunto) || n(x?.id) === n(conjunto));
+    return c?.inquilinosAprobacion === true;
+  }
+
+  /** Lo mismo, a partir del propietario. */
+  async pideAprobacionDe(propietario: string): Promise<boolean> {
+    return this.pideAprobacion((await this.leerUsuario(propietario))?.conjunto);
+  }
+
+  private async guardarDatos(usuario: string, inquilino: DatosInquilino): Promise<void> {
+    // null borra el campo en Firebase; aquí se quita para guardar el bloque completo.
+    const limpio = Object.fromEntries(Object.entries(inquilino).filter(([, v]) => v !== null && v !== undefined));
+    await this.firebase.db().ref(`${MIRROR_USERS}/${this.safeKey(usuario)}`).update({ inquilino: limpio, _fbWrite: true });
+  }
+
+  /** Habilita o deshabilita la cuenta en Firebase Auth. */
+  private async cuentaActiva(usuario: string, activa: boolean): Promise<void> {
+    const key = this.safeKey(usuario);
+    try {
+      await this.firebase.auth().updateUser(key, { disabled: !activa });
+    } catch (e: any) {
+      this.logger.warn(`[tenants] no se pudo ${activa ? 'habilitar' : 'deshabilitar'} ${key} en Auth: ${e?.message}`);
+    }
   }
 
   /** Propietario válido (existe y es propietario). */
@@ -129,14 +162,15 @@ export class TenantsService {
   async listar(propietario: string): Promise<any[]> {
     if (!this.firebase.isEnabled()) throw new Error('Servicio no disponible.');
     const p = String(propietario || '').toLowerCase();
-    const orden: Record<string, number> = { activo: 0, programado: 1, vencido: 2, revocado: 3 };
+    const orden: Record<string, number> = { rechazado: 0, por_aprobar: 1, activo: 2, programado: 3, vencido: 4, revocado: 5 };
     return conPropietario(await this.firebase.liveValues<any>(MIRROR_USERS))
       .filter((u) => esInquilino(u?.rol) && String(u?.inquilino?.propietario || '').toLowerCase() === p)
       .map((u) => this.toDto(u))
       .sort((a, b) => orden[a.estado] - orden[b.estado] || a.nombre.localeCompare(b.nombre));
   }
 
-  async crear(propietario: string, input: TenantInput): Promise<Resultado> {
+  /** `porAdmin`: lo registra la administración, así que queda aprobado. */
+  async crear(propietario: string, input: TenantInput, porAdmin = false): Promise<Resultado> {
     if (!this.firebase.isEnabled()) return { success: false, message: 'Servicio no disponible.' };
     const owner = await this.propietarioValido(propietario);
     if ('error' in owner) return { success: false, message: owner.error };
@@ -151,6 +185,7 @@ export class TenantsService {
 
     const usuario = await this.usuarioLibre(nombre);
     const conjunto = String(owner.conjunto || '');
+    const pendiente = !porAdmin && (await this.pideAprobacion(conjunto));
     const creado = await this.users.create({
       usuario,
       nombre,
@@ -177,8 +212,15 @@ export class TenantsService {
       revocado: false,
       creadoPor: String(propietario),
       creadoEn: new Date().toISOString(),
+      ...(pendiente ? { aprobacion: 'pendiente' as const, enviarAlAprobar: input.enviarAcceso !== false } : porAdmin ? {} : { revisar: true }),
     };
-    await this.firebase.db().ref(`${MIRROR_USERS}/${this.safeKey(usuario)}`).update({ inquilino: datos, _fbWrite: true });
+    await this.guardarDatos(usuario, datos);
+
+    if (pendiente) {
+      // Sin acceso hasta que lo aprueben: no se envía nada todavía.
+      await this.cuentaActiva(usuario, false);
+      return { success: true, usuario, pendiente: true, message: 'Enviamos los datos a la administración. Verás la respuesta aquí, en tus inquilinos.' };
+    }
 
     if (input.enviarAcceso !== false) {
       const envio = await this.invite.sendCredentials(usuario, conjunto);
@@ -203,7 +245,7 @@ export class TenantsService {
     };
   }
 
-  async actualizar(propietario: string, usuario: string, input: TenantInput): Promise<Resultado> {
+  async actualizar(propietario: string, usuario: string, input: TenantInput, porAdmin = false): Promise<Resultado> {
     if (!this.firebase.isEnabled()) return { success: false, message: 'Servicio no disponible.' };
     const u = await this.inquilinoDe(propietario, usuario);
     if (!u) return { success: false, message: 'Ese inquilino no es de tu unidad.' };
@@ -223,6 +265,8 @@ export class TenantsService {
     const errorCelular = input.phone !== undefined ? errorCelularInquilino(input.phone, false) : null;
     if (errorCelular) return { success: false, message: errorCelular };
 
+    // Otra persona u otro documento: vuelve a la administración. Las fechas no.
+    const otra = !porAdmin && cambioIdentidad({ nombre: u.nombre, documento: u.docNum ?? u.documentNumber }, { nombre: input.nombre, documento: input.documentNumber });
     const perfil = await this.users.update(usuario, {
       nombre: input.nombre !== undefined ? String(input.nombre).trim() : undefined,
       documentType: input.documentType,
@@ -235,29 +279,39 @@ export class TenantsService {
     });
     if (!perfil.success) return perfil;
 
-    await this.firebase
-      .db()
-      .ref(`${MIRROR_USERS}/${this.safeKey(usuario)}`)
-      .update({ inquilino: { ...prev, ...v.datos }, _fbWrite: true });
+    const datos: DatosInquilino = { ...prev, ...v.datos };
+    const reenvia = !porAdmin && prev.aprobacion === 'rechazado';
+    if (reenvia || (otra && prev.aprobacion !== 'pendiente')) {
+      if (reenvia || (await this.pideAprobacion(u.conjunto))) {
+        Object.assign(datos, { aprobacion: 'pendiente', motivoRechazo: null, revisar: null });
+        await this.guardarDatos(usuario, datos);
+        await this.cuentaActiva(usuario, false);
+        return { success: true, pendiente: true, message: reenvia ? 'Enviamos los datos corregidos a la administración.' : 'Cambiaste la persona o su documento: la administración debe aprobarlo de nuevo.' };
+      }
+      datos.revisar = true;
+    }
+    await this.guardarDatos(usuario, datos);
     return { success: true, message: 'Inquilino actualizado.' };
   }
 
   /** Retira (revocar=true) o devuelve (false) el acceso del inquilino. */
-  async setRevocado(propietario: string, usuario: string, revocar: boolean): Promise<Resultado> {
+  async setRevocado(propietario: string, usuario: string, revocar: boolean, porAdmin = false): Promise<Resultado> {
     if (!this.firebase.isEnabled()) return { success: false, message: 'Servicio no disponible.' };
     const u = await this.inquilinoDe(propietario, usuario);
     if (!u) return { success: false, message: 'Ese inquilino no es de tu unidad.' };
-    const key = this.safeKey(usuario);
-    await this.firebase
-      .db()
-      .ref(`${MIRROR_USERS}/${key}`)
-      .update({ inquilino: { ...(u.inquilino || {}), revocado: revocar }, _fbWrite: true });
-    try {
-      // Cuenta deshabilitada en Auth: no puede volver a iniciar sesión.
-      await this.firebase.auth().updateUser(key, { disabled: revocar });
-    } catch (e: any) {
-      this.logger.warn(`[tenants] no se pudo ${revocar ? 'deshabilitar' : 'habilitar'} ${key} en Auth: ${e?.message}`);
+    const prev: DatosInquilino = u.inquilino || {};
+    if (!revocar && !porAdmin && prev.revocado === true && prev.revocadoPorAdmin === true) {
+      return { success: false, message: 'La administración retiró este acceso. Habla con ella para que lo devuelva.' };
     }
+    await this.guardarDatos(usuario, {
+      ...prev,
+      revocado: revocar,
+      revocadoPorAdmin: revocar && (porAdmin || prev.revocadoPorAdmin === true) ? true : undefined,
+      ...(revocar && porAdmin ? { revisar: null } : {}),
+    });
+    // Cuenta deshabilitada en Auth: no puede volver a iniciar sesión. Si falta
+    // la aprobación, devolver el acceso no la habilita.
+    await this.cuentaActiva(usuario, !revocar && !prev.aprobacion);
     if (!revocar && estadoInquilino({ ...(u.inquilino || {}), revocado: false }) === 'vencido') {
       return { success: true, message: 'Acceso devuelto, pero el arriendo ya venció: actualiza la fecha de fin.' };
     }
@@ -278,7 +332,83 @@ export class TenantsService {
     if (estadoInquilino(u.inquilino) === 'revocado') {
       return { success: false, message: 'Primero devuélvele el acceso al inquilino.' };
     }
-    return this.invite.sendCredentials(usuario, String(u.conjunto || ''));
+    if (u.inquilino?.aprobacion) return { success: false, message: 'La administración aún no lo ha aprobado.' };
+    const r = await this.invite.sendCredentials(usuario, String(u.conjunto || ''));
+    if (r.success && u.inquilino?.accesoPorEntregar) await this.guardarDatos(usuario, { ...u.inquilino, accesoPorEntregar: null });
+    return r;
+  }
+
+  /** Aprobado sin WhatsApp: clave temporal para que el propietario se la dé. Una sola vez. */
+  async datosAcceso(propietario: string, usuario: string): Promise<Resultado> {
+    const u = await this.inquilinoDe(propietario, usuario);
+    if (!u) return { success: false, message: 'Ese inquilino no es de tu unidad.' };
+    if (u.inquilino?.aprobacion || u.inquilino?.revocado || u.inquilino?.accesoPorEntregar !== true) {
+      return { success: false, message: 'Este inquilino no tiene un acceso por entregar.' };
+    }
+    const temp = await this.invite.generateTempAccess(usuario);
+    if (!temp.success || !temp.password) return { success: false, message: temp.message || 'No se pudo generar el acceso.' };
+    await this.guardarDatos(usuario, { ...u.inquilino, accesoPorEntregar: null });
+    return { success: true, message: 'Compártele sus datos de acceso.', credenciales: { usuario, password: temp.password, acceso: temp.acceso } };
+  }
+
+  // ------------------------------------------------ revisión de la administración
+
+  /** Por aprobar y por revisar del conjunto; primero los que llegan antes. */
+  async porRevisar(conjunto: string): Promise<{ pideAprobacion: boolean; data: any[] }> {
+    const n = (s: unknown) => String(s ?? '').trim().toLowerCase();
+    const data = conPropietario(await this.firebase.liveValues<any>(MIRROR_USERS))
+      .filter((u) => esInquilino(u?.rol) && n(u.conjunto) === n(conjunto))
+      .map((u) => ({ u, estado: estadoInquilino(u.inquilino) }))
+      .filter(({ u, estado }) => estado === 'por_aprobar' || (u.inquilino?.revisar === true && (estado === 'activo' || estado === 'programado')))
+      .map(({ u }) => ({ ...this.toDto(u), propietarioTelefono: String((u as any).propietarioTelefono || '') }))
+      .sort((a, b) => a.inicio.localeCompare(b.inicio) || a.creadoEn.localeCompare(b.creadoEn));
+    return { pideAprobacion: await this.pideAprobacion(conjunto), data };
+  }
+
+  /** Conjunto del inquilino, para validar permisos ('' si no es inquilino). */
+  async conjuntoDe(usuario: string): Promise<string> {
+    const u = await this.leerUsuario(usuario);
+    if (!u || !esInquilino(u.rol)) return '';
+    const dueno = u.inquilino?.propietario ? await this.leerUsuario(String(u.inquilino.propietario)) : null;
+    return String(dueno?.conjunto || u.conjunto || '');
+  }
+
+  async aprobar(usuario: string): Promise<Resultado> {
+    const u = await this.leerUsuario(usuario);
+    const prev: DatosInquilino = u?.inquilino || {};
+    if (!u || prev.aprobacion !== 'pendiente') return { success: false, message: 'Este inquilino ya no está por aprobar.' };
+    const datos: DatosInquilino = { ...prev, aprobacion: null, motivoRechazo: null, revisar: null, enviarAlAprobar: null };
+    await this.guardarDatos(usuario, datos);
+    await this.cuentaActiva(usuario, prev.revocado !== true);
+    // Ya tenía acceso (cambió su documento): conserva su contraseña.
+    if (prev.enviarAlAprobar === undefined || prev.enviarAlAprobar === null || prev.revocado) return { success: true, message: `${u.nombre} quedó aprobado.` };
+    if (prev.enviarAlAprobar) {
+      const envio = await this.invite.sendCredentials(usuario, String(u.conjunto || ''));
+      if (envio.success) return { success: true, message: `${u.nombre} quedó aprobado. Le enviamos su acceso por WhatsApp.` };
+    }
+    await this.guardarDatos(usuario, { ...datos, accesoPorEntregar: true });
+    return {
+      success: true,
+      message: prev.enviarAlAprobar
+        ? `${u.nombre} quedó aprobado, pero WhatsApp no pudo enviar el acceso. El propietario puede verlo y dárselo.`
+        : `${u.nombre} quedó aprobado. El propietario le da su acceso.`,
+    };
+  }
+
+  async rechazar(usuario: string, motivoRaw: unknown): Promise<Resultado> {
+    const motivo = String(motivoRaw ?? '').trim().slice(0, 300);
+    if (motivo.length < 5) return { success: false, message: 'Escribe el motivo: el propietario lo verá.' };
+    const u = await this.leerUsuario(usuario);
+    if (!u || u.inquilino?.aprobacion !== 'pendiente') return { success: false, message: 'Este inquilino ya no está por aprobar.' };
+    await this.guardarDatos(usuario, { ...u.inquilino, aprobacion: 'rechazado', motivoRechazo: motivo });
+    return { success: true, message: 'Rechazado. El propietario ve el motivo y puede corregir los datos.' };
+  }
+
+  async marcarRevisado(usuario: string): Promise<Resultado> {
+    const u = await this.leerUsuario(usuario);
+    if (!u || u.inquilino?.revisar !== true) return { success: false, message: 'Este inquilino ya estaba revisado.' };
+    await this.guardarDatos(usuario, { ...u.inquilino, revisar: null });
+    return { success: true, message: 'Revisado.' };
   }
 
   /** Resumen del arriendo de un inquilino (para su sesión). null si no lo es. */
