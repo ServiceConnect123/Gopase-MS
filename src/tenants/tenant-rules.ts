@@ -19,7 +19,7 @@
 
 export const ROL_INQUILINO = 'inquilino';
 
-export type EstadoInquilino = 'activo' | 'programado' | 'vencido' | 'revocado';
+export type EstadoInquilino = 'activo' | 'programado' | 'vencido' | 'revocado' | 'por_aprobar' | 'rechazado';
 
 export interface DatosInquilino {
   propietario?: string;
@@ -30,6 +30,17 @@ export interface DatosInquilino {
   pagaAdministracion?: boolean;
   puedeReservar?: boolean;
   revocado?: boolean;
+  /** Lo retiró la administración: el propietario no puede devolverlo. */
+  revocadoPorAdmin?: boolean;
+  /** Conjunto que pide aprobación: sin acceso mientras exista. Ausente = aprobado. */
+  aprobacion?: 'pendiente' | 'rechazado' | null;
+  motivoRechazo?: string | null;
+  /** «Solo avisarme»: nuevo o con otra identidad, por revisar (ya tiene acceso). */
+  revisar?: boolean | null;
+  /** Primer acceso por entregar al aprobar: true por WhatsApp, false se lo da el propietario. */
+  enviarAlAprobar?: boolean | null;
+  /** Aprobado y sin acceso enviado: el propietario genera la clave y se la da. */
+  accesoPorEntregar?: boolean | null;
   creadoPor?: string;
   creadoEn?: string;
 }
@@ -168,9 +179,17 @@ export function estadoInquilino(datos: DatosInquilino | null | undefined, hoy: s
   if (!datos || datos.revocado === true) return 'revocado';
   const inicio = normFecha(datos.inicio);
   const fin = normFecha(datos.fin);
-  if (inicio && hoy < inicio) return 'programado';
   if (fin && hoy > fin) return 'vencido';
+  if (datos.aprobacion === 'pendiente') return 'por_aprobar';
+  if (datos.aprobacion === 'rechazado') return 'rechazado';
+  if (inicio && hoy < inicio) return 'programado';
   return 'activo';
+}
+
+/** ¿Cambió la persona o su documento? (no cuentan mayúsculas, tildes ni puntos). */
+export function cambioIdentidad(antes: { nombre?: unknown; documento?: unknown }, despues: { nombre?: unknown; documento?: unknown }): boolean {
+  const n = (s: unknown) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  return (despues.nombre !== undefined && n(antes.nombre) !== n(despues.nombre)) || (despues.documento !== undefined && n(antes.documento) !== n(despues.documento));
 }
 
 /** dd/mm/aaaa para mensajes. */
@@ -189,6 +208,8 @@ export function mensajeAccesoInquilino(datos: DatosInquilino | null | undefined,
   if (estado === 'vencido') {
     return `Tu acceso como inquilino venció el ${fechaTexto(normFecha(datos?.fin))}. Pídele al propietario que lo renueve.`;
   }
+  if (estado === 'por_aprobar') return 'La administración del conjunto aún no ha aprobado tu registro. Habla con el propietario de la unidad.';
+  if (estado === 'rechazado') return 'La administración del conjunto no aprobó tu registro. Habla con el propietario de la unidad.';
   return 'Tu acceso como inquilino fue retirado. Si es un error, habla con el propietario de la unidad.';
 }
 
