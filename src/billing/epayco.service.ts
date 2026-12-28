@@ -459,7 +459,7 @@ export class EpaycoService {
       const reviewed = await this.billing.review(id, {
         estado: 'confirmada',
         revisadoPor: 'epayco_webhook',
-        nota: `Referencia ePayco: ${ref}`,
+        nota: `Referencia ePayco: ${ref}${cfg.test ? ' [modo prueba]' : ''}`,
       });
 
       this.logger.log(`[epayco] webhook OK: ${conjunto}/${planId}/${cicloNorm} ref=${ref}`);
