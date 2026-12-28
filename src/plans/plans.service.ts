@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { FirebaseService } from '../firebase/firebase.service';
-import { RANGOS_DEFAULT, contarUnidades, normRangos, normUnidades, precioPara, unidadesInfo, validarRangos } from './pricing';
+import { DESCUENTO_ANUAL, RANGOS_DEFAULT, RANGOS_LANZAMIENTO, contarUnidades, normRangos, normUnidades, precioConjunto, unidadesInfo, validarRangos } from './pricing';
 import type { UnidadesInfo } from './pricing';
 
 /**
@@ -62,16 +62,16 @@ const MODULOS_PREMIUM = [
   '/app/roles',
 ];
 
-/** Planes base sembrados. Precios en COP/mes; descuento 10% si paga el año. */
+/** Planes base sembrados. Precios en COP/mes; 2 meses gratis si paga el año. */
 const PLANES_BASE = [
   {
     id: 'basico',
     nombre: 'Básico',
     descripcion:
       'Comunicación con residentes: noticias y cartelera digital, PQRS, reportes de la comunidad, reserva de zonas comunes, directorio de propietarios y acuerdos.',
-    precioMensual: 59000,
+    precioMensual: 69000,
     moneda: 'COP',
-    descuentoAnual: 0.1,
+    descuentoAnual: DESCUENTO_ANUAL,
     modulos: MODULOS_BASICO,
     rangos: RANGOS_DEFAULT.basico,
     esBase: true,
@@ -85,7 +85,7 @@ const PLANES_BASE = [
       'Todo lo del plan Básico más control de acceso para vigilantes, registro de invitados y eventos/asambleas del conjunto.',
     precioMensual: 99000,
     moneda: 'COP',
-    descuentoAnual: 0.1,
+    descuentoAnual: DESCUENTO_ANUAL,
     modulos: MODULOS_MEDIO,
     rangos: RANGOS_DEFAULT.medio,
     esBase: true,
@@ -99,7 +99,7 @@ const PLANES_BASE = [
       'Todo lo anterior más gestión de pagos y recaudo, gastos e ingresos, carga masiva, finanzas y reportes de cartera, y administración de roles.',
     precioMensual: 149000,
     moneda: 'COP',
-    descuentoAnual: 0.1,
+    descuentoAnual: DESCUENTO_ANUAL,
     modulos: MODULOS_PREMIUM,
     rangos: RANGOS_DEFAULT.premium,
     esBase: true,
@@ -166,10 +166,10 @@ export class PlansService {
    * precioMensual pasa a ser lo que paga ESE conjunto (0 si es a la medida) y
    * se conserva el original en precioReferencia.
    */
-  private conPrecio(plan: any, info: UnidadesInfo): any {
-    const calc = precioPara(plan, info.efectivas);
+  private conPrecio(plan: any, info: UnidadesInfo, creadoEn: unknown): any {
+    const calc = precioConjunto(plan, info.efectivas, creadoEn);
     // ¿Las unidades reales lo movieron a un rango (o precio) distinto al declarado?
-    const segunDeclaradas = precioPara(plan, info.declaradas);
+    const segunDeclaradas = precioConjunto(plan, info.declaradas, creadoEn);
     return {
       ...plan,
       precioReferencia: Number(plan.precioMensual) || 0,
@@ -213,7 +213,16 @@ export class PlansService {
         const prev = existentes[key];
         const patch: Record<string, any> = {};
         if (NOMBRES_VIEJOS[base.id]?.includes(String(prev.nombre ?? '').trim())) patch.nombre = base.nombre;
-        const ref2 = normRangos(prev.rangos)[1]?.precioMensual;
+        // Cambio de precios (dic 2026): solo si el plan tiene intacta la tabla de
+        // lanzamiento. Se guarda para los conjuntos ya registrados.
+        const actuales = normRangos(prev.rangos);
+        if (!prev.precioDesde && JSON.stringify(actuales) === JSON.stringify(RANGOS_LANZAMIENTO[base.id])) {
+          patch.rangosAnteriores = actuales;
+          patch.rangos = base.rangos;
+          patch.precioDesde = new Date().toISOString();
+          if (Number(prev.descuentoAnual) === 0.1) patch.descuentoAnual = DESCUENTO_ANUAL;
+        }
+        const ref2 = normRangos(patch.rangos || prev.rangos)[1]?.precioMensual;
         if (ref2 && Number(prev.precioMensual) !== ref2) patch.precioMensual = ref2;
         if (Object.keys(patch).length) {
           try {
@@ -245,8 +254,8 @@ export class PlansService {
     let planes = all.map((p) => this.strip(p));
     if (target) {
       // Catálogo de un conjunto: cada plan con el precio para su tamaño.
-      const info = await this.unidadesDe(String(conjunto));
-      planes = planes.map((p) => this.conPrecio(p, info));
+      const [info, c] = await Promise.all([this.unidadesDe(String(conjunto)), this.findConjunto(String(conjunto))]);
+      planes = planes.map((p) => this.conPrecio(p, info, c?.value?.creadoEn));
     }
     const orden = (p: any) => Number(p.precioReferencia ?? p.precioMensual) || 0;
     return planes.sort((a, b) => {
@@ -487,6 +496,6 @@ export class PlansService {
     const info = unidadesInfo(found?.value?.unidades, await this.unidadesReales(conjunto, found?.value?.nombre));
     const planId = found?.value?.planId ? String(found.value.planId) : '';
     const plan = (planId && (await this.getById(planId))) || basico;
-    return this.conPrecio(plan, info);
+    return this.conPrecio(plan, info, found?.value?.creadoEn);
   }
 }

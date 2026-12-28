@@ -39,6 +39,8 @@ import { OnboardingModule } from './onboarding/onboarding.module';
 import { MinutasModule } from './minutas/minutas.module';
 import { CuotaModule } from './cuota/cuota.module';
 import { ConsolaModule } from './consola/consola.module';
+import { PartnersModule } from './partners/partners.module';
+import { PartnerScopeGuard } from './partners/partner-scope.guard';
 import { APP_INTERCEPTOR, APP_GUARD, APP_FILTER } from '@nestjs/core';
 import { SentryModule } from '@sentry/nestjs/setup';
 import { AllErrorsSentryFilter } from './activity-audit/adapters/sentry/all-errors-sentry.filter';
@@ -141,6 +143,8 @@ import { auditEnv } from './common/app-env';
     MinutasModule,
     // Consola del superadmin (solo superAdmin).
     ConsolaModule,
+    // Partners: quienes venden GoPase, sus comisiones y su kit de ventas.
+    PartnersModule,
     // Necesario para que ConjuntoMembershipGuard (APP_GUARD) inyecte FirebaseService.
     FirebaseModule,
   ],
@@ -163,6 +167,8 @@ import { auditEnv } from './common/app-env';
     // Después del JWT: si el conjunto está suspendido por pago, su admin queda en
     // solo lectura (bloquea POST/PUT/PATCH/DELETE, salvo /billing para pagar).
     { provide: APP_GUARD, useClass: ReadOnlyGuard },
+    // El rol partner no trabaja en ningún conjunto: solo puede usar /partner.
+    { provide: APP_GUARD, useClass: PartnerScopeGuard },
     // Pertenencia: un usuario solo puede operar sobre conjuntos en su lista de
     // membresías (bloquea el acceso cruzado de un admin multi-conjunto).
     { provide: APP_GUARD, useClass: ConjuntoMembershipGuard },

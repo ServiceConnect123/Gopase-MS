@@ -31,9 +31,20 @@ export interface PrecioCalculado {
 /** Tope razonable de unidades para un conjunto (evita valores absurdos). */
 export const UNIDADES_MAX = 10000;
 
-/** Tabla de precios por defecto de los planes base (COP/mes). */
+/** Pagar el año: 12 meses por el precio de 10 («2 meses gratis»). */
+export const DESCUENTO_ANUAL = 2 / 12;
+
+const tabla = (...precios: number[]): RangoPrecio[] => [50, 130, 200, 300, 500].map((hasta, i) => ({ hasta, precioMensual: precios[i] }));
+
+/** Tabla de precios por defecto de los planes base (COP/mes, + IVA). Dic 2026, tras comparar con el mercado. */
 export const RANGOS_DEFAULT: Record<string, RangoPrecio[]> = {
-  // Precios de lanzamiento (dic 2026, + IVA): compiten con las apps básicas.
+  basico: tabla(49000, 69000, 99000, 119000, 149000),
+  medio: tabla(69000, 99000, 169000, 199000, 249000),
+  premium: tabla(99000, 149000, 259000, 299000, 379000),
+};
+
+/** Precios de lanzamiento. Los conservan los conjuntos registrados antes del cambio. */
+export const RANGOS_LANZAMIENTO: Record<string, RangoPrecio[]> = {
   basico: [
     { hasta: 50, precioMensual: 39000 },
     { hasta: 130, precioMensual: 59000 },
@@ -120,6 +131,27 @@ export function precioPara(
     desde = r.hasta + 1;
   }
   return { precioMensual: 0, aLaMedida: true, rango: null };
+}
+
+/**
+ * Precio que paga un conjunto. Quien se registró antes de un cambio de precios
+ * (o no tiene fecha: es antiguo) conserva la tabla anterior, y nunca paga más
+ * que la nueva. Si por su tamaño antes era a la medida, usa la nueva.
+ */
+export function precioConjunto(
+  plan: { precioMensual?: unknown; rangos?: unknown; esEspecial?: unknown; rangosAnteriores?: unknown; precioDesde?: unknown },
+  unidades: unknown,
+  creadoEn: unknown,
+): PrecioCalculado {
+  const actual = precioPara(plan, unidades);
+  const desde = String(plan?.precioDesde ?? '');
+  const previos = normRangos(plan?.rangosAnteriores);
+  if (plan?.esEspecial === true || !desde || !previos.length) return actual;
+  const creado = String(creadoEn ?? '');
+  if (creado && creado >= desde) return actual;
+  const anterior = precioPara({ rangos: previos, precioMensual: (previos[1] || previos[0]).precioMensual }, unidades);
+  if (anterior.aLaMedida) return actual;
+  return actual.aLaMedida || anterior.precioMensual <= actual.precioMensual ? anterior : actual;
 }
 
 /** Monto a cobrar según el ciclo: anual = 12 meses con el descuento del plan. */

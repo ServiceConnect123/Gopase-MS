@@ -1,8 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { FirebaseService } from '../firebase/firebase.service';
 import { PlansService } from '../plans/plans.service';
+import { PartnersCoreService } from '../partners/partners-core.service';
 
 /**
  * Facturación SaaS: el superAdmin le cobra a cada conjunto según su plan. El
@@ -35,6 +36,7 @@ export class BillingService {
     private readonly firebase: FirebaseService,
     private readonly config: ConfigService,
     private readonly plans: PlansService,
+    @Optional() private readonly partners?: PartnersCoreService,
   ) {}
 
   private safeKey(raw: unknown): string {
@@ -96,7 +98,7 @@ export class BillingService {
       periodo: String(dto.periodo ?? ''),
       concepto: String(dto.concepto ?? ''),
       // Ciclo de la suscripción que paga esta factura: 'mensual' (+1 mes) o
-      // 'anual' (+12 meses, con 10% de descuento ya reflejado en el monto).
+      // 'anual' (+12 meses, con el descuento ya reflejado en el monto).
       ciclo: this.normCiclo(dto.ciclo),
       estado: this.normEstado(dto.estado),
       // Comprobante(s): se conserva comprobanteUrl (el primero) por compatibilidad
@@ -230,6 +232,10 @@ export class BillingService {
         }
       }
 
+      // Comisión del partner que trajo el conjunto (nunca frena el cobro).
+      if (nuevo === 'confirmada') await this.partners?.registrarPorFactura(factura, String(dto?.nota ?? ''));
+      else if (factura.estado === 'confirmada') await this.partners?.revertirPorFactura(String(factura.id ?? id));
+
       const base =
         nuevo === 'confirmada' ? 'Factura confirmada.'
         : nuevo === 'rechazada' ? 'Factura rechazada.'
@@ -287,6 +293,7 @@ export class BillingService {
     if (!key) return { success: false, message: 'ID requerido.' };
     try {
       await this.firebase.db().ref(`${MIRROR_FACTURAS}/${key}`).remove();
+      await this.partners?.revertirPorFactura(id);
       return { success: true, message: 'Factura eliminada.' };
     } catch (err: any) {
       this.logger.error(`[billing] delete ${key} falló: ${err?.message}`);
