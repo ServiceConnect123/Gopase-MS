@@ -4,7 +4,8 @@
 // Contrato de API para que el cliente registre actividad (con evidenciaUrl
 // opcional, ya subida a Storage) y para consultar las métricas de sesión.
 
-import { Body, Controller, Delete, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, ForbiddenException, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { ambienteBorrableAuditoria, appEnv } from '../../../common/app-env';
 import { modoAdminDe } from '../../core/modo-admin';
 import { ApiOperation, ApiProperty, ApiPropertyOptional, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Inject, Optional } from '@nestjs/common';
@@ -106,6 +107,7 @@ export class AuditController {
   }
 
   @Get('activity')
+  @UseGuards(SuperAdminGuard)
   @ApiOperation({ summary: 'Lista logs de actividad recientes (filtros opcionales).' })
   @ApiQuery({ name: 'conjunto', required: false })
   @ApiQuery({ name: 'usuario', required: false })
@@ -202,7 +204,11 @@ export class AuditController {
   }
 
   @Delete('activity')
-  @ApiOperation({ summary: 'Elimina en masa logs de actividad por filtro (conjunto/usuario/ambiente).' })
+  @UseGuards(SuperAdminGuard)
+  @ApiOperation({
+    summary: 'Elimina en masa logs de actividad por filtro (conjunto/usuario/ambiente). Solo superAdmin.',
+    description: 'Fuera de producción solo borra los registros del propio entorno (OBS-42).',
+  })
   @ApiQuery({ name: 'conjunto', required: false })
   @ApiQuery({ name: 'usuario', required: false })
   @ApiQuery({ name: 'ambiente', required: false })
@@ -211,22 +217,34 @@ export class AuditController {
     @Query('usuario') usuario?: string,
     @Query('ambiente') ambiente?: string,
   ) {
+    // La base de auditoría puede ser compartida: QA no debe borrar producción.
+    const borrable = ambienteBorrableAuditoria(ambiente);
+    if (!borrable.permitido) {
+      throw new ForbiddenException('Desde este entorno solo se pueden borrar los registros de este mismo entorno.');
+    }
     const deleted = await this.activity.removeByFilter({
       conjunto: conjunto || undefined,
       usuario: usuario || undefined,
-      ambiente: ambiente || undefined,
+      ambiente: borrable.ambiente,
     });
     return { success: true, deleted };
   }
 
   @Delete('activity/:day/:id')
-  @ApiOperation({ summary: 'Elimina un log de actividad puntual (día + id).' })
+  @UseGuards(SuperAdminGuard)
+  @ApiOperation({ summary: 'Elimina un log de actividad puntual (día + id). Solo superAdmin y solo en producción.' })
   async deleteActivity(@Param('day') day: string, @Param('id') id: string) {
+    // El registro puntual no trae su entorno: fuera de producción no se borra
+    // uno por uno, para no tocar registros de producción (OBS-42).
+    if (appEnv() !== 'prod') {
+      throw new ForbiddenException('Desde este entorno no se pueden borrar registros puntuales del monitoreo.');
+    }
     const ok = await this.activity.remove(day, id);
     return { success: ok };
   }
 
   @Get('sessions')
+  @UseGuards(SuperAdminGuard)
   @ApiOperation({ summary: 'Lista resúmenes de sesión (filtro por conjunto).' })
   @ApiQuery({ name: 'conjunto', required: false })
   @ApiQuery({ name: 'limit', required: false, example: 200 })
@@ -239,6 +257,7 @@ export class AuditController {
   }
 
   @Get('sessions/:usuario')
+  @UseGuards(SuperAdminGuard)
   @ApiOperation({ summary: 'Resumen de sesiones de un usuario (métricas).' })
   async getSessions(@Param('usuario') usuario: string) {
     const summary = await this.sessions.getSummary(usuario);

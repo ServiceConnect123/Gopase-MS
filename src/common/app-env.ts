@@ -42,3 +42,22 @@ export function frontendUrl(configurada?: string | null, env: Env = process.env)
   const url = String(configurada || env.FRONTEND_URL || '').trim() || FRONTEND_POR_ENTORNO[appEnv(env)];
   return url.replace(/\/+$/, '');
 }
+
+/**
+ * Qué registros del monitoreo puede borrar este backend (OBS-42).
+ *
+ * La base de auditoría puede ser compartida entre entornos. Solo el backend de
+ * producción borra cualquier entorno; uno de QA o dev solo borra lo etiquetado
+ * con su propio entorno, y nada si está etiquetado como 'prod' por error.
+ */
+export function ambienteBorrableAuditoria(
+  solicitado?: string | null,
+  env: Env = process.env,
+): { permitido: boolean; ambiente?: string } {
+  const pedido = String(solicitado || '').trim().toLowerCase() || undefined;
+  if (appEnv(env) === 'prod') return { permitido: true, ambiente: pedido };
+  const propio = auditEnv(env);
+  if (propio === 'prod') return { permitido: false };
+  if (pedido && pedido !== propio) return { permitido: false };
+  return { permitido: true, ambiente: propio };
+}
