@@ -46,3 +46,44 @@ test('si una parte falla, las demás llegan', async () => {
   assert.deepStrictEqual(r.mora, { success: false, message: 'boom' });
   assert.strictEqual(r.finance.success, true);
 });
+
+// ---- OBS-35: «Recaudado» del Inicio cuenta la cuota del mes, igual que Pagos ----
+const { recaudoAdministracionDelMes } = require(path.join(__dirname, '../dist/payments/recaudo-mes.rules.js'));
+const { PaymentsService } = require(path.join(__dirname, '../dist/payments/payments.service.js'));
+
+const pago = (concepto, extra = {}) => ({ usuario: 'uno', concepto, valor: '60000', estado: 'Confirmado', fecha: '2026-12-08', tipoRecaudo: 'Administración', ...extra });
+
+test('solo cuenta la cuota del mes, aunque ese día se pagaran otros meses', () => {
+  const pagos = [
+    pago('Administración Diciembre 2026'),
+    pago('Administración Enero 2027'), // anticipado
+    pago('Administración Abril 2026', { usuario: 'dos' }), // atrasado
+    pago('Administración Diciembre 2025', { fecha: '2025-12-08' }),
+    pago('Administración Diciembre 2026', { usuario: 'dos', estado: 'Pendiente' }),
+    pago('Fachada Diciembre 2026', { tipoRecaudo: 'Fachada' }),
+  ];
+  assert.deepStrictEqual(recaudoAdministracionDelMes(pagos, '2026-12'), { mes: '2026-12', recaudado: 60000 });
+});
+
+test('cuenta la cuota del mes pagada por adelantado y los pagos antiguos sin tipo', () => {
+  const pagos = [
+    pago('Administración Diciembre 2026', { fecha: '2026-09-01' }),
+    pago('Administración Diciembre 2026', { usuario: 'dos', tipoRecaudo: undefined }),
+  ];
+  assert.strictEqual(recaudoAdministracionDelMes(pagos, '2026-12').recaudado, 120000);
+  assert.strictEqual(recaudoAdministracionDelMes([], '2026-12').recaudado, 0);
+});
+
+test('el resumen financiero lo entrega para el mes en curso', async () => {
+  const hoy = new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 7);
+  const [anio, mes] = hoy.split('-').map(Number);
+  const MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+  const datos = {
+    'mirror/usuarios': [{ usuario: 'uno', rol: 'propietario', conjunto: 'A' }],
+    'mirror/pagos': [pago(`Administración ${MESES[mes - 1]} ${anio}`), pago(`Administración ${MESES[mes - 1]} ${anio + 1}`)],
+  };
+  const firebase = { isEnabled: () => true, liveVersion: () => 1, liveValues: async (p) => datos[p] || [] };
+  const svc = new PaymentsService(firebase, {}, { list: async () => [] }, { list: async () => [] });
+  const r = await svc.getFinanceSummary('A', anio, false);
+  assert.deepStrictEqual(r.administracionMes, { mes: hoy, recaudado: 60000 });
+});
