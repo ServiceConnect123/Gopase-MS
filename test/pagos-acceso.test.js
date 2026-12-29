@@ -53,8 +53,6 @@ test('el superAdmin siempre opera sobre un conjunto (sin vista global)', async (
   const r = await a.alcanceDePagos(req('root', 'superAdmin'), firebase, { conjunto: 'Conjunto B', superAdmin: 'true' });
   assert.deepEqual(r, { conjunto: 'Conjunto B', isSuperAdmin: false });
 });
-  assert.deepEqual(r, { conjunto: '', isSuperAdmin: true });
-});
 
 test('sin guard JWT (modo legado) no se restringe', async () => {
   const r = await a.alcanceDePagos({}, firebase, { conjunto: '', superAdmin: 'true' });
@@ -73,4 +71,44 @@ test('editar/aprobar/eliminar un pago: solo administración del conjunto del pag
   await prohibido(a.assertPuedeAdministrarPago(req('adm', 'admin'), firebase, 'p2'));
   await prohibido(a.assertPuedeAdministrarPago(req('ana', 'propietario'), firebase, 'p1'));
   await assert.rejects(a.assertPuedeAdministrarPago(req('adm', 'admin'), firebase, 'nope'), (e) => e.getStatus() === 404);
+});
+
+// ---- OBS-29: portería no ve la cartera ----
+test('las listas de pagos (list y admin-list) no son para portería ni residentes', async () => {
+  const { PaymentsController } = require(path.join(dist, 'payments/payments.controller.js'));
+  const pagos = {
+    getPaymentsList: async (c) => [{ id: 'p1', conjunto: c }],
+    getAdminList: async (c) => [{ username: 'ana', conjunto: c }],
+  };
+  const ctrl = Object.create(PaymentsController.prototype);
+  ctrl.firebase = firebase;
+  ctrl.payments = pagos;
+  for (const [sub, rol] of [['vig', 'vigilante'], ['ana', 'propietario']]) {
+    await prohibido(ctrl.list(req(sub, rol)));
+    await prohibido(ctrl.adminList(req(sub, rol)));
+  }
+  assert.equal((await ctrl.list(req('adm', 'admin'))).data.length, 1);
+  assert.equal((await ctrl.adminList(req('adm', 'admin'))).data.length, 1);
+});
+
+test('GET /home/dashboard usa el rol de la sesión, no el parámetro ?role=', async () => {
+  const { HomeController } = require(path.join(dist, 'home/home.controller.js'));
+  const roles = [];
+  const ctrl = new HomeController({ getDashboard: async (p) => { roles.push(p.role); return {}; } }, firebase, {}, {});
+  await ctrl.dashboard(req('vig', 'vigilante'), 'admin');
+  await ctrl.dashboard(req('adm', 'admin'), 'admin');
+  await ctrl.dashboard(req('root', 'superAdmin'), 'admin', 'Conjunto A');
+  await ctrl.dashboard({}, 'propietario', 'Conjunto A'); // modo legado, sin sesión
+  assert.deepEqual(roles, ['vigilante', 'admin', 'superAdmin', 'propietario']);
+});
+
+test('el Inicio del inquilino no recibe el estado de los demás', async () => {
+  const { HomeService } = require(path.join(dist, 'home/home.service.js'));
+  const svc = new HomeService({ read: async () => [] }, {
+    readCollection: async (c) => (c === 'usuarios' ? [{ usuario: 'ana', rol: 'propietario', conjunto: 'A' }] : []),
+    datosDelAlcance: async () => ({ pagos: [], usuarios: [] }),
+    getAlDiaReport: async () => ({ propietarios: [{ usuario: 'ana', alDia: false }], totalAlDia: 0, totalMora: 1 }),
+  });
+  const r = await svc.getDashboard({ role: 'inquilino', complex: 'A', username: 'inq', year: 2026, verTodos: false });
+  assert.deepEqual([r.usuarios, r.counts], [[], { total: 0, alDia: 0, pendientes: 0 }]);
 });

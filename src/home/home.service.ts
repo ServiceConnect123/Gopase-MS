@@ -379,6 +379,12 @@ export class HomeService {
       };
     }
 
+    // Inquilino: su Inicio no usa la lista de residentes; nunca se le entrega el
+    // estado de cuenta de los demás.
+    if (esInquilino(role)) {
+      return { role, vigilanteEnTurno, usuarios: [], ownerMonths: [], counts: { total: 0, alDia: 0, pendientes: 0 } };
+    }
+
     // Vista admin: estado "al día" EXACTO, calculado por PaymentsService contra
     // Firebase RTDB (mirror/*), con la MISMA regla que el reporte PDF: pagó los
     // dos meses anteriores (M-2 y M-1), con 10 días de gracia en el mes actual

@@ -38,9 +38,11 @@ async function perfilDe(firebase: FirebaseService, username: string): Promise<an
  * Alcance de una lectura agregada por conjunto (listas, resúmenes, reportes).
  * - superAdmin: debe indicar el conjunto (400 si no); nunca vista global.
  * - resto: SIEMPRE su propio conjunto; el flag `superAdmin` del cliente se ignora.
- * @param opts.soloPersonal   solo administración (admin o rol personalizado).
- * @param opts.sinResidentes  prohíbe a propietario/inquilino (listas con datos
- *                            de otros residentes); portería sí puede.
+ * @param opts.soloPersonal   solo administración (admin o rol personalizado). Es
+ *                            lo que usan las listas de pagos: portería no ve la
+ *                            cartera (OBS-29); si el admin lo habilita, recibe
+ *                            solo el estado, sin montos, por /guests/residentes.
+ * @param opts.sinResidentes  prohíbe a propietario/inquilino; portería sí puede.
  */
 export async function alcanceDePagos(
   req: any,
